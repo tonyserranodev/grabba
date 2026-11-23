@@ -360,6 +360,30 @@ private slots:
         QVERIFY(backend.errorMessage().contains("control"));
     }
 
+    void fixingTheNameAfterADownloadErrorMakesItDownloadable()
+    {
+        QTemporaryDir dir;
+        const QString out = dir.path() + "/out";
+        Backend backend(fakeDownloader(dir), "/bin/true", out, dir.path() + "/cache");
+        QVERIFY(resolveReady(backend));
+
+        backend.setFileName("bad/name");
+        backend.download();
+        QCOMPARE(backend.status(), Backend::Error);
+        QVERIFY(backend.errorMessage().contains("separator"));
+        QVERIFY(!backend.canDownload());
+
+        backend.setFileName("Good Name");
+        QCOMPARE(backend.status(), Backend::Ready);
+        QVERIFY(backend.canDownload());
+        QVERIFY(backend.errorMessage().isEmpty());
+
+        backend.download();
+        QTRY_COMPARE(backend.status(), Backend::Done);
+        QCOMPARE(backend.outputPath(), out + "/Good Name.mp4");
+        QCOMPARE(readFile(out + "/Good Name.mp4"), QByteArray("video-bytes"));
+    }
+
     void downloadPercentNameWritesTheLiteralFile()
     {
         QTemporaryDir dir;

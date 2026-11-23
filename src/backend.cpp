@@ -275,6 +275,13 @@ void Backend::setFileName(const QString &name)
     m_fileName = name;
     m_nameEdited = true;
     emit fileNameChanged();
+    // A download-time Error (bad name, name taken) is fixable by editing the
+    // name field; a resolve-time Error has no title and stays an Error.
+    if (m_status == Error && !m_title.isEmpty() && !m_fileName.trimmed().isEmpty()) {
+        m_errorMessage.clear();
+        emit errorMessageChanged();
+        setStatus(Ready);
+    }
     emit canDownloadChanged();
 }
 
