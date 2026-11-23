@@ -23,7 +23,8 @@ int main(int argc, char *argv[])
     if (!options.error.isEmpty()) {
         QTextStream err(stderr);
         err << "grabba: " << options.error << '\n';
-        printHelp();
+        err.flush();
+        printHelp(stderr);
         return 2;
     }
 

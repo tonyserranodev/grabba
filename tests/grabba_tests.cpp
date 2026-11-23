@@ -869,6 +869,141 @@ private slots:
         QVERIFY(QFile::exists(out + "/Cli Name.mp4"));
     }
 
+    void cliFormatFlagsReachTheBackendAndJson()
+    {
+        // --flac: the fake records the audio conversion and the JSON names it.
+        {
+            QTemporaryDir dir;
+            const QString out = dir.path() + "/out";
+            QVERIFY(QDir().mkpath(out));
+            const QString marker = dir.path() + "/ran";
+            const CliResult result = runCli(
+                dir, {"https://youtu.be/abc", "--name", "Cli Name", "--flac", "--json"},
+                fakeRecordingDownloader(dir, "Cli Video", "flac", marker), out);
+            QCOMPARE(result.exitCode, 0);
+            const QJsonObject object = QJsonDocument::fromJson(result.output).object();
+            QCOMPARE(object.value("format").toString(), QStringLiteral("audio-flac"));
+            QCOMPARE(object.value("path").toString(), out + "/Cli Name.flac");
+            const QByteArray recorded = readFile(marker);
+            QVERIFY(recorded.contains("-x"));
+            QVERIFY(recorded.contains("--audio-format flac"));
+        }
+
+        // --video 720: the height cap reaches yt-dlp and the JSON names the tier.
+        {
+            QTemporaryDir dir;
+            const QString out = dir.path() + "/out";
+            QVERIFY(QDir().mkpath(out));
+            const QString marker = dir.path() + "/ran";
+            const CliResult result = runCli(
+                dir, {"https://youtu.be/abc", "--name", "Cli Name", "--video", "720", "--json"},
+                fakeRecordingDownloader(dir, "Cli Video", "mp4", marker), out);
+            QCOMPARE(result.exitCode, 0);
+            const QJsonObject object = QJsonDocument::fromJson(result.output).object();
+            QCOMPARE(object.value("format").toString(), QStringLiteral("video-720p"));
+            QVERIFY(readFile(marker).contains(
+                "bestvideo*[height<=720]+bestaudio/best[height<=720]"));
+        }
+
+        // The attached form selects the same tier.
+        {
+            QTemporaryDir dir;
+            const QString out = dir.path() + "/out";
+            QVERIFY(QDir().mkpath(out));
+            const CliResult result = runCli(
+                dir, {"https://youtu.be/abc", "--name", "Cli Name", "--video=720", "--json"},
+                fakeRecordingDownloader(dir, "Cli Video", "mp4", dir.path() + "/ran"), out);
+            QCOMPARE(result.exitCode, 0);
+            const QJsonObject object = QJsonDocument::fromJson(result.output).object();
+            QCOMPARE(object.value("format").toString(), QStringLiteral("video-720p"));
+        }
+
+        // A bare --video followed by another option is Best, not a swallowed value.
+        {
+            QTemporaryDir dir;
+            const QString out = dir.path() + "/out";
+            QVERIFY(QDir().mkpath(out));
+            const CliResult result = runCli(
+                dir, {"https://youtu.be/abc", "--name", "Cli Name", "--video", "--json"},
+                fakeRecordingDownloader(dir, "Cli Video", "mp4", dir.path() + "/ran"), out);
+            QCOMPARE(result.exitCode, 0);
+            const QJsonObject object = QJsonDocument::fromJson(result.output).object();
+            QCOMPARE(object.value("format").toString(), QStringLiteral("video-best"));
+        }
+
+        // Bare <url>: audio-wav is the default.
+        {
+            QTemporaryDir dir;
+            const QString out = dir.path() + "/out";
+            QVERIFY(QDir().mkpath(out));
+            const QString marker = dir.path() + "/ran";
+            const CliResult result = runCli(
+                dir, {"https://youtu.be/abc", "--name", "Cli Name", "--json"},
+                fakeRecordingDownloader(dir, "Cli Video", "wav", marker), out);
+            QCOMPARE(result.exitCode, 0);
+            const QJsonObject object = QJsonDocument::fromJson(result.output).object();
+            QCOMPARE(object.value("format").toString(), QStringLiteral("audio-wav"));
+            QVERIFY(readFile(marker).contains("--audio-format wav"));
+        }
+
+        // --wav is the explicit spelling of the default.
+        {
+            QTemporaryDir dir;
+            const QString out = dir.path() + "/out";
+            QVERIFY(QDir().mkpath(out));
+            const CliResult result = runCli(
+                dir, {"https://youtu.be/abc", "--name", "Cli Name", "--wav", "--json"},
+                fakeRecordingDownloader(dir, "Cli Video", "wav", dir.path() + "/ran"), out);
+            QCOMPARE(result.exitCode, 0);
+            const QJsonObject object = QJsonDocument::fromJson(result.output).object();
+            QCOMPARE(object.value("format").toString(), QStringLiteral("audio-wav"));
+        }
+    }
+
+    void cliRejectsBadFormatFlags()
+    {
+        // An unknown height is a usage error and no download starts.
+        {
+            QTemporaryDir dir;
+            const QString out = dir.path() + "/out";
+            const QString marker = dir.path() + "/ran";
+            const CliResult result = runCli(
+                dir, {"https://youtu.be/abc", "--video", "999", "--json"},
+                fakeRecordingDownloader(dir, "Cli Video", "mp4", marker), out);
+            QCOMPARE(result.exitCode, 2);
+            QVERIFY(result.errors.contains("Usage:"));
+            QVERIFY(!QFile::exists(marker));
+            QVERIFY(!QDir(out).exists());
+        }
+
+        // A second format flag conflicts, even when one would be the default.
+        {
+            QTemporaryDir dir;
+            const QString out = dir.path() + "/out";
+            const QString marker = dir.path() + "/ran";
+            const CliResult result = runCli(
+                dir, {"https://youtu.be/abc", "--flac", "--video", "--json"},
+                fakeRecordingDownloader(dir, "Cli Video", "mp4", marker), out);
+            QCOMPARE(result.exitCode, 2);
+            QVERIFY(result.errors.contains("Usage:"));
+            QVERIFY(!QFile::exists(marker));
+            QVERIFY(!QDir(out).exists());
+        }
+
+        // --wav and --flac conflict too.
+        {
+            QTemporaryDir dir;
+            const QString out = dir.path() + "/out";
+            const QString marker = dir.path() + "/ran";
+            const CliResult result = runCli(
+                dir, {"https://youtu.be/abc", "--wav", "--flac", "--json"},
+                fakeRecordingDownloader(dir, "Cli Video", "mp4", marker), out);
+            QCOMPARE(result.exitCode, 2);
+            QVERIFY(result.errors.contains("Usage:"));
+            QVERIFY(!QFile::exists(marker));
+        }
+    }
+
     void cliRejectsAPathAsTheName()
     {
         QTemporaryDir dir;
@@ -910,7 +1045,10 @@ private slots:
         help.start(binary, {"--help"});
         QVERIFY(help.waitForFinished(5000));
         QCOMPARE(help.exitCode(), 0);
-        QVERIFY(help.readAllStandardOutput().contains("grabba <url>"));
+        const QByteArray helpOutput = help.readAllStandardOutput();
+        QVERIFY(helpOutput.contains("grabba <url>"));
+        QVERIFY(helpOutput.contains("--video"));
+        QVERIFY(helpOutput.contains("--flac"));
 
         QProcess version;
         version.start(binary, {"--version"});
@@ -920,6 +1058,32 @@ private slots:
     }
 
 private:
+    struct CliResult {
+        int exitCode = -1;
+        QByteArray output;
+        QByteArray errors;
+    };
+
+    static CliResult runCli(const QTemporaryDir &dir, const QStringList &arguments,
+                            const QString &ytdlp, const QString &destination)
+    {
+        CliResult result;
+        QProcess process;
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert("GRABBA_YTDLP", ytdlp);
+        env.insert("GRABBA_FFMPEG", "/bin/true");
+        env.insert("GRABBA_DESTINATION", destination);
+        env.insert("GRABBA_CACHE", dir.path() + "/cache");
+        process.setProcessEnvironment(env);
+        process.start(QCoreApplication::applicationDirPath() + "/../grabba", arguments);
+        if (!process.waitForFinished(10000))
+            return result;
+        result.exitCode = process.exitCode();
+        result.output = process.readAllStandardOutput();
+        result.errors = process.readAllStandardError();
+        return result;
+    }
+
     static bool waitForStatus(Backend &backend, Backend::Status status, int timeout = 5000)
     {
         return QTest::qWaitFor([&backend, status] { return backend.status() == status; }, timeout);
@@ -957,6 +1121,20 @@ private:
             "out=''\nprev=''\nfor a in \"$@\"; do [ \"$prev\" = '-o' ] && out=\"$a\"; prev=\"$a\"; done\n"
             "out=$(printf '%s' \"$out\" | sed 's/%(ext)s/mp4/; s/%%/%/g')\n"
             "printf 'video-bytes' > \"$out\"\n"
+            "echo 'grabba:11/11/0/0'\n");
+    }
+
+    // Records the download invocation in `marker` so a test can assert which
+    // yt-dlp arguments the CLI produced.
+    static QString fakeRecordingDownloader(const QTemporaryDir &dir, const QByteArray &title,
+                                           const QByteArray &extension, const QString &marker)
+    {
+        return fakeYtdlp(dir,
+            "case \"$*\" in *--print*) echo '" + title + "'; exit 0;; esac\n"
+            "printf '%s\\n' \"$*\" > '" + marker.toUtf8() + "'\n"
+            "out=''\nprev=''\nfor a in \"$@\"; do [ \"$prev\" = '-o' ] && out=\"$a\"; prev=\"$a\"; done\n"
+            "out=$(printf '%s' \"$out\" | sed 's/%(ext)s/" + extension + "/; s/%%/%/g')\n"
+            "printf 'bytes' > \"$out\"\n"
             "echo 'grabba:11/11/0/0'\n");
     }
 

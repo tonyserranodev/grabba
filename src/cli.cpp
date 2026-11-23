@@ -8,6 +8,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QObject>
+#include <QStringList>
 #include <QTextStream>
 #include <QTimer>
 
@@ -18,6 +19,18 @@ void reportError(const QString &message)
 {
     QTextStream err(stderr);
     err << "grabba: " << message << '\n';
+}
+
+QString videoFormatId(const QString &value)
+{
+    if (value == QStringLiteral("best"))
+        return QStringLiteral("video-best");
+    static const QStringList heights = {QStringLiteral("2160"), QStringLiteral("1440"),
+                                       QStringLiteral("1080"), QStringLiteral("720"),
+                                       QStringLiteral("480")};
+    if (heights.contains(value))
+        return QStringLiteral("video-") + value + QLatin1Char('p');
+    return {};
 }
 } // namespace
 
@@ -70,6 +83,17 @@ CliOptions parseCli(int argc, char *argv[])
 
     options.mode = CliOptions::Download;
     options.url = first;
+    bool formatSeen = false;
+
+    const auto startFormat = [&options, &formatSeen] {
+        if (formatSeen) {
+            options.error = QStringLiteral("Only one format can be chosen.");
+            return false;
+        }
+        formatSeen = true;
+        return true;
+    };
+
     for (int i = 2; i < argc; ++i) {
         const QString arg = QString::fromLocal8Bit(argv[i]);
         if (arg == QStringLiteral("--json")) {
@@ -80,6 +104,39 @@ CliOptions parseCli(int argc, char *argv[])
                 return options;
             }
             options.name = QString::fromLocal8Bit(argv[++i]);
+        } else if (arg == QStringLiteral("--wav") || arg == QStringLiteral("--flac")) {
+            if (!startFormat())
+                return options;
+            options.format = arg == QStringLiteral("--wav") ? QStringLiteral("audio-wav")
+                                                            : QStringLiteral("audio-flac");
+        } else if (arg == QStringLiteral("--video") || arg.startsWith(QStringLiteral("--video="))) {
+            if (!startFormat())
+                return options;
+            QString value;
+            if (arg == QStringLiteral("--video")) {
+                // The height is optional: a following option (or the end of the
+                // command) means the uncapped Best video.
+                if (i + 1 < argc &&
+                    !QString::fromLocal8Bit(argv[i + 1]).startsWith(QLatin1Char('-')))
+                    value = QString::fromLocal8Bit(argv[++i]);
+                else
+                    value = QStringLiteral("best");
+            } else {
+                value = arg.mid(QStringLiteral("--video=").size());
+            }
+            if (value.isEmpty()) {
+                options.error = QStringLiteral("--video= needs a value.");
+                return options;
+            }
+            const QString id = videoFormatId(value);
+            if (id.isEmpty()) {
+                options.error = QStringLiteral(
+                                    "Unknown video format: \"%1\". Use best, 2160, 1440, "
+                                    "1080, 720, or 480.")
+                                    .arg(value);
+                return options;
+            }
+            options.format = id;
         } else if (arg.startsWith(QLatin1Char('-'))) {
             options.error = QStringLiteral("Unknown option: ") + arg;
             return options;
@@ -91,23 +148,28 @@ CliOptions parseCli(int argc, char *argv[])
     return options;
 }
 
-void printHelp()
+void printHelp(FILE *stream)
 {
-    QTextStream out(stdout);
-    out << "Download a YouTube link at the best quality into ~/Samples.\n"
+    QTextStream out(stream);
+    out << "Download a YouTube link into ~/Samples. Audio WAV is the default.\n"
            "\n"
            "Usage:\n"
-           "  grabba <url> [--name NAME] [--json]   download headlessly\n"
-           "  grabba open [url]                     open the window, optionally filled in\n"
-           "  grabba skill install                  install the bundled agent skill\n"
-           "  grabba --help                         show this help\n"
-           "  grabba --version                      show the version\n"
+           "  grabba <url> [--name NAME] [--wav|--flac|--video [HEIGHT]] [--json]\n"
+           "                                             download headlessly\n"
+           "  grabba open [url]                          open the window, optionally filled in\n"
+           "  grabba skill install                       install the bundled agent skill\n"
+           "  grabba --help                              show this help\n"
+           "  grabba --version                           show the version\n"
            "\n"
            "Options:\n"
-           "  --name NAME   file name to save (without extension); defaults to the title\n"
-           "  --json        print {\"path\":...,\"title\":...,\"name\":...} instead of the path\n"
-           "  -h, --help    show this help\n"
-           "  -v, --version show the version\n";
+           "  --name NAME       file name to save (without extension); defaults to the title\n"
+           "  --wav             save the audio as WAV (the default)\n"
+           "  --flac            save the audio as FLAC\n"
+           "  --video [HEIGHT]  save video; best quality, or 2160, 1440, 1080, 720, 480\n"
+           "  --json            print {\"path\":...,\"title\":...,\"name\":...,\"format\":...}\n"
+           "                    instead of the path\n"
+           "  -h, --help        show this help\n"
+           "  -v, --version     show the version\n";
 }
 
 int installSkill()
@@ -143,6 +205,7 @@ int runDownload(const CliOptions &options)
 {
     Backend backend;
     backend.setUrl(options.url);
+    backend.setFormat(options.format);
     if (!options.name.isEmpty())
         backend.setFileName(options.name);
 
@@ -185,6 +248,7 @@ int runDownload(const CliOptions &options)
     object.insert(QStringLiteral("path"), backend.outputPath());
     object.insert(QStringLiteral("title"), backend.title());
     object.insert(QStringLiteral("name"), backend.fileName());
+    object.insert(QStringLiteral("format"), backend.format());
 
     const QByteArray output = options.json
         ? QJsonDocument(object).toJson(QJsonDocument::Compact)
