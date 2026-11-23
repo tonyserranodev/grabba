@@ -1,5 +1,6 @@
 #include <QDir>
 #include <QFile>
+#include <QStringList>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -14,6 +15,54 @@ private slots:
     {
         Backend backend;
         QVERIFY(backend.status() == Backend::Empty);
+    }
+
+    void normalizeUrlFindsTheLinkInPastedText()
+    {
+        QCOMPARE(Backend::normalizeUrl("  https://youtu.be/abc?t=1 \n"), QString("https://youtu.be/abc?t=1"));
+        QCOMPARE(Backend::normalizeUrl("watch this: https://youtu.be/abc)."), QString("https://youtu.be/abc"));
+        QCOMPARE(Backend::normalizeUrl("not a link"), QString("not a link"));
+    }
+
+    void sanitizeNameRemovesForbiddenCharacters()
+    {
+        QCOMPARE(Backend::sanitizeName("  AC/DC: Live? <2024>  "), QString("ACDC Live 2024"));
+        QCOMPARE(Backend::sanitizeName("a\\b|c*d\"e<f>g"), QString("abcdefg"));
+        QCOMPARE(Backend::sanitizeName("...   "), QString("video"));
+        QCOMPARE(Backend::sanitizeName("🎬 Video"), QString("🎬 Video"));
+    }
+
+    void sanitizeNameCapsAt180BytesWithoutSplittingCharacters()
+    {
+        QCOMPARE(Backend::sanitizeName(QString(300, 'a')).toUtf8().size(), 180);
+        const QString accented = Backend::sanitizeName(QString(200, QChar(0x00E9)));
+        QCOMPARE(accented.toUtf8().size(), 180);
+        QVERIFY(accented.size() < 200);
+    }
+
+    void targetExistsComparesBaseNames()
+    {
+        QTemporaryDir dir;
+        QVERIFY(writeFile(dir.path() + "/My Video.mp4", "x"));
+        QVERIFY(Backend::targetExists(dir.path(), "My Video"));
+        QVERIFY(!Backend::targetExists(dir.path(), "My Video 2"));
+    }
+
+    void resolveArgumentsAreExact()
+    {
+        const QStringList args = Backend::resolveArguments("https://youtu.be/abc");
+        QCOMPARE(args, QStringList({"--no-playlist", "--skip-download", "--no-warnings",
+                                    "--print", "%(title)s", "--", "https://youtu.be/abc"}));
+    }
+
+    void downloadArgumentsAskForBestAndNeverReencode()
+    {
+        const QStringList args = Backend::downloadArguments("https://youtu.be/abc", "My Video", "/tmp/cache");
+        QCOMPARE(args.mid(0, 4), QStringList({"--newline", "--no-playlist", "--no-warnings", "-f"}));
+        QCOMPARE(args.at(4), QString("bestvideo*+bestaudio/best"));
+        QVERIFY(!args.contains("--merge-output-format"));
+        QCOMPARE(args.at(args.indexOf("-o") + 1), QString("/tmp/cache/My Video.%(ext)s"));
+        QCOMPARE(args.mid(args.size() - 2), QStringList({"--", "https://youtu.be/abc"}));
     }
 
     void themeFallsBack()
