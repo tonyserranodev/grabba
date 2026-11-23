@@ -550,6 +550,60 @@ private slots:
         ui.backend.cancel();
     }
 
+    void formatPickerKeyboardFlowAndShortcutGuards()
+    {
+        Fixture ui;
+        QVERIFY(ui.window);
+        ui.resolveReady();
+
+        QObject *urlField = ui.find("urlField");
+        QObject *nameField = ui.find("nameField");
+        QObject *picker = ui.find("formatPicker");
+        QVERIFY(urlField);
+        QVERIFY(nameField);
+        QVERIFY(picker);
+        QObject *popup = picker->property("popup").value<QObject *>();
+        QVERIFY(popup);
+        QVERIFY(urlField->property("activeFocus").toBool());
+
+        // Tab out of the link field, through the name field, into the picker.
+        QTest::keyClick(ui.window, Qt::Key_Tab);
+        QTest::keyClick(ui.window, Qt::Key_Tab);
+        QTRY_VERIFY(picker->property("activeFocus").toBool());
+
+        // Space opens the dropdown instead of downloading.
+        QTest::keyClick(ui.window, Qt::Key_Space);
+        QTRY_VERIFY(popup->property("opened").toBool());
+        QCOMPARE(ui.backend.status(), Backend::Ready);
+        QVERIFY(!QFile::exists(ui.marker));
+
+        // Down moves to Audio · FLAC; Space selects it and must not download.
+        QTest::keyClick(ui.window, Qt::Key_Down);
+        QTest::keyClick(ui.window, Qt::Key_Space);
+        QTRY_VERIFY(!popup->property("opened").toBool());
+        QTRY_VERIFY(!popup->property("visible").toBool());
+        QTRY_COMPARE(ui.backend.format(), QStringLiteral("audio-flac"));
+        QCOMPARE(ui.backend.status(), Backend::Ready);
+        QVERIFY(!QFile::exists(ui.marker));
+
+        // Esc closes an open dropdown without cancelling; the backend is
+        // still Ready, so a cancel would be invisible, hence the download
+        // check below covers the other branch.
+        QTRY_VERIFY(picker->property("activeFocus").toBool());
+        QTest::keyClick(ui.window, Qt::Key_Space);
+        QTRY_VERIFY(popup->property("opened").toBool());
+        QTest::keyClick(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!popup->property("opened").toBool());
+        QCOMPARE(ui.backend.status(), Backend::Ready);
+        QVERIFY(!QFile::exists(ui.marker));
+
+        // With no popup open, Esc still cancels a running download.
+        ui.startDownload();
+        QCOMPARE(ui.backend.status(), Backend::Downloading);
+        QTest::keyClick(ui.window, Qt::Key_Escape);
+        QTRY_COMPARE(ui.backend.status(), Backend::Ready);
+    }
+
     void windowRenders()
     {
         Fixture ui(QString(), true);

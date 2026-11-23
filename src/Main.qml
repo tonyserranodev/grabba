@@ -451,7 +451,8 @@ ApplicationWindow {
         sequence: "Space"
         context: Qt.ApplicationShortcut
         enabled: !urlField.activeFocus && !nameField.activeFocus
-                 && !formatPicker.activeFocus && backend.canDownload
+                 && !formatPicker.activeFocus && !formatPicker.popup.opened
+                 && backend.canDownload
         onActivated: {
             resolveTimer.stop()
             backend.download()
@@ -466,6 +467,8 @@ ApplicationWindow {
                 win.helpVisible = false
             else if (quitDialog.opened)
                 quitDialog.close()
+            else if (formatPicker.popup.opened)
+                formatPicker.popup.close()
             else
                 backend.cancel()
         }
