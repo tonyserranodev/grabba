@@ -22,6 +22,24 @@ private slots:
         QVERIFY(backend.status() == Backend::Empty);
     }
 
+    void formatDefaultsToAudioWav()
+    {
+        Backend backend;
+        QCOMPARE(backend.format(), QStringLiteral("audio-wav"));
+    }
+
+    void formatNotifiesWhenChanged()
+    {
+        Backend backend;
+        QSignalSpy spy(&backend, &Backend::formatChanged);
+        backend.setFormat(QStringLiteral("audio-flac"));
+        QCOMPARE(backend.format(), QStringLiteral("audio-flac"));
+        QCOMPARE(spy.count(), 1);
+        backend.setFormat(QStringLiteral("audio-flac"));
+        QCOMPARE(backend.format(), QStringLiteral("audio-flac"));
+        QCOMPARE(spy.count(), 1);
+    }
+
     void normalizeUrlFindsTheLinkInPastedText()
     {
         QCOMPARE(Backend::normalizeUrl("  https://youtu.be/abc?t=1 \n"), QString("https://youtu.be/abc?t=1"));
@@ -62,15 +80,54 @@ private slots:
 
     void downloadArgumentsAskForBestAndNeverReencode()
     {
-        const QStringList args = Backend::downloadArguments("https://youtu.be/abc", "My Video", "/tmp/cache");
+        const QStringList args = Backend::downloadArguments("https://youtu.be/abc", "My Video",
+                                                            "/tmp/cache", "video-best");
         QCOMPARE(args.mid(0, 4), QStringList({"--newline", "--no-playlist", "--no-warnings", "-f"}));
         QCOMPARE(args.at(4), QString("bestvideo*+bestaudio/best"));
         QVERIFY(!args.contains("--merge-output-format"));
         QCOMPARE(args.at(args.indexOf("-o") + 1), QString("/tmp/cache/My Video.%(ext)s"));
         QCOMPARE(args.mid(args.size() - 2), QStringList({"--", "https://youtu.be/abc"}));
 
-        const QStringList percent = Backend::downloadArguments("https://youtu.be/abc", "100%", "/tmp/cache");
+        const QStringList percent = Backend::downloadArguments("https://youtu.be/abc", "100%",
+                                                               "/tmp/cache", "video-best");
         QCOMPARE(percent.at(percent.indexOf("-o") + 1), QString("/tmp/cache/100%%.%(ext)s"));
+    }
+
+    void downloadArgumentsFollowTheFormat()
+    {
+        const QString url = "https://youtu.be/abc";
+        const QString name = "My Video";
+        const QString cache = "/tmp/cache";
+        const QString progress = "download:grabba:%(progress.downloaded_bytes)s/"
+                                 "%(progress.total_bytes_estimate)s/%(progress.speed)s/%(progress.eta)s";
+
+        const auto expected = [&](const QString &selector, const QStringList &extra = {}) {
+            QStringList args = {"--newline", "--no-playlist", "--no-warnings", "-f", selector};
+            args << extra << "--progress-template" << progress << "-o"
+                 << cache + "/" + name + ".%(ext)s" << "--" << url;
+            return args;
+        };
+
+        QCOMPARE(Backend::downloadArguments(url, name, cache, "audio-wav"),
+                 expected("bestaudio/best", {"-x", "--audio-format", "wav"}));
+        QCOMPARE(Backend::downloadArguments(url, name, cache, "audio-flac"),
+                 expected("bestaudio/best", {"-x", "--audio-format", "flac"}));
+        QCOMPARE(Backend::downloadArguments(url, name, cache, "video-best"),
+                 expected("bestvideo*+bestaudio/best"));
+        QCOMPARE(Backend::downloadArguments(url, name, cache, "video-2160p"),
+                 expected("bestvideo*[height<=2160]+bestaudio/best[height<=2160]"));
+        QCOMPARE(Backend::downloadArguments(url, name, cache, "video-1440p"),
+                 expected("bestvideo*[height<=1440]+bestaudio/best[height<=1440]"));
+        QCOMPARE(Backend::downloadArguments(url, name, cache, "video-1080p"),
+                 expected("bestvideo*[height<=1080]+bestaudio/best[height<=1080]"));
+        QCOMPARE(Backend::downloadArguments(url, name, cache, "video-720p"),
+                 expected("bestvideo*[height<=720]+bestaudio/best[height<=720]"));
+        QCOMPARE(Backend::downloadArguments(url, name, cache, "video-480p"),
+                 expected("bestvideo*[height<=480]+bestaudio/best[height<=480]"));
+        QCOMPARE(Backend::downloadArguments(url, name, cache, "nonsense"),
+                 Backend::downloadArguments(url, name, cache, "video-best"));
+        QVERIFY(!Backend::downloadArguments(url, name, cache, "audio-wav")
+                     .contains("--merge-output-format"));
     }
 
     void resolveSetsTitleAndSuggestedName()
@@ -397,6 +454,49 @@ private slots:
         QCOMPARE(readFile(out + "/100%.mp4"), QByteArray("video-bytes"));
     }
 
+    void audioDownloadLandsAsWavWithoutReplacing()
+    {
+        QTemporaryDir dir;
+        const QString out = dir.path() + "/out";
+        QVERIFY(QDir().mkpath(out));
+        const QByteArray body =
+            "case \"$*\" in *--print*) echo 'My Video'; exit 0;; esac\n"
+            "out=''\nprev=''\nfor a in \"$@\"; do [ \"$prev\" = '-o' ] && out=\"$a\"; prev=\"$a\"; done\n"
+            "webm=$(printf '%s' \"$out\" | sed 's/%(ext)s/webm/')\n"
+            "wav=$(printf '%s' \"$out\" | sed 's/%(ext)s/wav/')\n"
+            "echo '[download] Destination: My Video.webm'\n"
+            "printf 'webm-bytes' > \"$webm\"\n"
+            "echo '[ExtractAudio] Destination: My Video.wav'\n"
+            "printf 'wav-bytes' > \"$wav\"\n"
+            "rm -f \"$webm\"\n"
+            "echo 'grabba:11/11/0/0'\n";
+        Backend backend(fakeYtdlp(dir, body), "/bin/true", out, dir.path() + "/cache");
+        QVERIFY(resolveReady(backend));
+        QCOMPARE(backend.format(), QStringLiteral("audio-wav"));
+        backend.setFileName("My Video");
+        backend.download();
+        QTRY_COMPARE(backend.status(), Backend::Done);
+        QCOMPARE(backend.outputPath(), out + "/My Video.wav");
+        QCOMPARE(readFile(out + "/My Video.wav"), QByteArray("wav-bytes"));
+        QVERIFY(!QFile::exists(out + "/My Video.webm"));
+        QVERIFY(!QDir(dir.path() + "/cache").exists() ||
+                QDir(dir.path() + "/cache").isEmpty());
+
+        // A target with the same base name but another extension still counts
+        // as taken, so an audio download never overwrites it.
+        QVERIFY(writeFile(out + "/My Video.flac", "keep me"));
+        Backend second(fakeYtdlp(dir, "case \"$*\" in *--print*) echo 'My Video'; exit 0;; esac\n"
+                                      "touch '" + dir.path().toUtf8() + "/ran'\n"),
+                       "/bin/true", out, dir.path() + "/cache2");
+        QVERIFY(resolveReady(second));
+        second.setFileName("My Video");
+        second.download();
+        QTRY_COMPARE(second.status(), Backend::Error);
+        QVERIFY(second.errorMessage().contains("already exists"));
+        QCOMPARE(readFile(out + "/My Video.flac"), QByteArray("keep me"));
+        QVERIFY(!QFile::exists(dir.path() + "/ran"));
+    }
+
     void findDownloadedFileSkipsPartials()
     {
         QTemporaryDir dir;
@@ -499,6 +599,69 @@ private slots:
         QTRY_COMPARE(backend.status(), Backend::Done);
     }
 
+    void audioStageAndExtractAudioAreLabelled()
+    {
+        QTemporaryDir dir;
+        const QString out = dir.path() + "/out";
+        QVERIFY(QDir().mkpath(out));
+        const QByteArray body =
+            "case \"$*\" in *--print*) echo 'My Video'; exit 0;; esac\n"
+            "out=''\nprev=''\nfor a in \"$@\"; do [ \"$prev\" = '-o' ] && out=\"$a\"; prev=\"$a\"; done\n"
+            "wav=$(printf '%s' \"$out\" | sed 's/%(ext)s/wav/')\n"
+            "echo '[download] Destination: My Video.webm'\n"
+            "echo 'grabba:100/100/1000/0'\n"
+            "echo '[ExtractAudio] Destination: My Video.wav'\n"
+            "printf 'wav-bytes' > \"$wav\"\n"
+            "echo 'grabba:1/1/0/0'\n";
+        Backend backend(fakeYtdlp(dir, body), "/bin/true", out, dir.path() + "/cache");
+        QVERIFY(resolveReady(backend));
+        backend.setFormat(QStringLiteral("audio-wav"));
+        backend.setFileName("My Video");
+
+        QVector<QPair<QString, double>> seen;
+        connect(&backend, &Backend::progressChanged, &backend, [&backend, &seen] {
+            if (!backend.stage().isEmpty())
+                seen.append({backend.stage(), backend.progress()});
+        });
+
+        backend.download();
+        QTRY_COMPARE(backend.status(), Backend::Done);
+
+        QVERIFY(!seen.isEmpty());
+        QCOMPARE(seen.first().first, QStringLiteral("audio"));
+        bool sawConverting = false;
+        for (const auto &entry : seen) {
+            if (entry.first == QStringLiteral("converting")) {
+                sawConverting = true;
+                QCOMPARE(entry.second, 1.0);
+            }
+        }
+        QVERIFY(sawConverting);
+        QCOMPARE(backend.stage(), QStringLiteral("converting"));
+    }
+
+    void audioProgressLinesStillParse()
+    {
+        QTemporaryDir dir;
+        const QString out = dir.path() + "/out";
+        QVERIFY(QDir().mkpath(out));
+        Backend backend(fakeYtdlp(dir,
+                                   "case \"$*\" in *--print*) echo 'My Video'; exit 0;; esac\n"
+                                   "echo 'grabba:500/1000/2048/12'\n"
+                                   "sleep 5\n"),
+                        "/bin/true", out, dir.path() + "/cache");
+        QVERIFY(resolveReady(backend));
+        backend.setFormat(QStringLiteral("audio-wav"));
+        backend.setFileName("My Video");
+        backend.download();
+        QTRY_COMPARE(backend.status(), Backend::Downloading);
+        QTRY_COMPARE(backend.progress(), 0.5);
+        QCOMPARE(backend.speed(), QString("2.0 KiB/s"));
+        QCOMPARE(backend.eta(), QString("0:12"));
+        backend.cancel();
+        QCOMPARE(backend.status(), Backend::Ready);
+    }
+
     void aLongMergeIsNotTreatedAsAStall()
     {
         QTemporaryDir dir;
@@ -514,6 +677,27 @@ private slots:
         // 100 ms would kill this merge if it reused the network timeout.
         Backend backend(fakeYtdlp(dir, body), "/bin/true", out, dir.path() + "/cache", 20000, 100);
         QVERIFY(resolveReady(backend));
+        backend.setFileName("My Video");
+        backend.download();
+        QTRY_COMPARE_WITH_TIMEOUT(backend.status(), Backend::Done, 5000);
+    }
+
+    void aLongConversionIsNotTreatedAsAStall()
+    {
+        QTemporaryDir dir;
+        const QString out = dir.path() + "/out";
+        QVERIFY(QDir().mkpath(out));
+        const QByteArray body =
+            "case \"$*\" in *--print*) echo 'My Video'; exit 0;; esac\n"
+            "out=''\nprev=''\nfor a in \"$@\"; do [ \"$prev\" = '-o' ] && out=\"$a\"; prev=\"$a\"; done\n"
+            "wav=$(printf '%s' \"$out\" | sed 's/%(ext)s/wav/')\n"
+            "echo '[ExtractAudio] Destination: My Video.wav'\n"
+            "sleep 0.5\n"
+            "printf 'wav-bytes' > \"$wav\"\n";
+        // 100 ms would kill this conversion if it reused the network timeout.
+        Backend backend(fakeYtdlp(dir, body), "/bin/true", out, dir.path() + "/cache", 20000, 100);
+        QVERIFY(resolveReady(backend));
+        backend.setFormat(QStringLiteral("audio-wav"));
         backend.setFileName("My Video");
         backend.download();
         QTRY_COMPARE_WITH_TIMEOUT(backend.status(), Backend::Done, 5000);

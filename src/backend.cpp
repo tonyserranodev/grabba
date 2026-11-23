@@ -15,9 +15,37 @@
 
 namespace {
 constexpr int kMaxNameBytes = 180;
-// ffmpeg merging two streams can stay silent for minutes; it is not a network
-// stall, so give that phase its own, much longer, watchdog.
+// ffmpeg merging two streams or decoding audio can stay silent for minutes; it
+// is not a network stall, so give that phase its own, much longer, watchdog.
 constexpr int kMergeTimeoutMs = 10 * 60 * 1000;
+
+bool isAudioFormat(const QString &format)
+{
+    return format == QStringLiteral("audio-wav") || format == QStringLiteral("audio-flac");
+}
+
+QString audioExtension(const QString &format)
+{
+    return format == QStringLiteral("audio-flac") ? QStringLiteral("flac") : QStringLiteral("wav");
+}
+
+QString formatSelector(const QString &format)
+{
+    if (isAudioFormat(format))
+        return QStringLiteral("bestaudio/best");
+    if (format == QStringLiteral("video-2160p"))
+        return QStringLiteral("bestvideo*[height<=2160]+bestaudio/best[height<=2160]");
+    if (format == QStringLiteral("video-1440p"))
+        return QStringLiteral("bestvideo*[height<=1440]+bestaudio/best[height<=1440]");
+    if (format == QStringLiteral("video-1080p"))
+        return QStringLiteral("bestvideo*[height<=1080]+bestaudio/best[height<=1080]");
+    if (format == QStringLiteral("video-720p"))
+        return QStringLiteral("bestvideo*[height<=720]+bestaudio/best[height<=720]");
+    if (format == QStringLiteral("video-480p"))
+        return QStringLiteral("bestvideo*[height<=480]+bestaudio/best[height<=480]");
+    // video-best, and a defensive fallback for ids that bypass validation.
+    return QStringLiteral("bestvideo*+bestaudio/best");
+}
 
 bool isForbiddenNameChar(QChar ch)
 {
@@ -164,7 +192,8 @@ QStringList Backend::resolveArguments(const QString &url)
             QStringLiteral("%(title)s"), QStringLiteral("--"), url};
 }
 
-QStringList Backend::downloadArguments(const QString &url, const QString &name, const QString &cacheDir)
+QStringList Backend::downloadArguments(const QString &url, const QString &name,
+                                       const QString &cacheDir, const QString &format)
 {
     // The name is a base name, but yt-dlp still expands its output template.
     // Doubling '%' keeps a literal percent sign (or a title that looks like a
@@ -172,15 +201,23 @@ QStringList Backend::downloadArguments(const QString &url, const QString &name, 
     QString escaped = name;
     escaped.replace(QLatin1Char('%'), QStringLiteral("%%"));
 
-    return {QStringLiteral("--newline"), QStringLiteral("--no-playlist"),
-            QStringLiteral("--no-warnings"), QStringLiteral("-f"),
-            QStringLiteral("bestvideo*+bestaudio/best"), QStringLiteral("--progress-template"),
-            // "download:" selects the type; "grabba:" is the sentinel the
-            // parser looks for, because yt-dlp strips the type selector.
-            QStringLiteral("download:grabba:%(progress.downloaded_bytes)s/"
-                           "%(progress.total_bytes_estimate)s/%(progress.speed)s/%(progress.eta)s"),
-            QStringLiteral("-o"), cacheDir + QLatin1Char('/') + escaped + QStringLiteral(".%(ext)s"),
-            QStringLiteral("--"), url};
+    QStringList arguments = {QStringLiteral("--newline"), QStringLiteral("--no-playlist"),
+                             QStringLiteral("--no-warnings"), QStringLiteral("-f"),
+                             formatSelector(format)};
+    if (isAudioFormat(format)) {
+        arguments << QStringLiteral("-x") << QStringLiteral("--audio-format")
+                  << audioExtension(format);
+    }
+    arguments << QStringLiteral("--progress-template")
+              // "download:" selects the type; "grabba:" is the sentinel the
+              // parser looks for, because yt-dlp strips the type selector.
+              << QStringLiteral("download:grabba:%(progress.downloaded_bytes)s/"
+                                "%(progress.total_bytes_estimate)s/%(progress.speed)s/"
+                                "%(progress.eta)s")
+              << QStringLiteral("-o")
+              << cacheDir + QLatin1Char('/') + escaped + QStringLiteral(".%(ext)s")
+              << QStringLiteral("--") << url;
+    return arguments;
 }
 
 Backend::Backend(const QString &ytdlp, const QString &ffmpeg, const QString &destination,
@@ -268,6 +305,14 @@ void Backend::setUrl(const QString &url)
     emit urlChanged();
     emit titleChanged();
     emit errorMessageChanged();
+}
+
+void Backend::setFormat(const QString &id)
+{
+    if (m_format == id)
+        return;
+    m_format = id;
+    emit formatChanged();
 }
 
 void Backend::setFileName(const QString &name)
@@ -538,7 +583,8 @@ void Backend::handleDownloadOutput(const QString &line)
 
     if (line.contains(QStringLiteral("[download] Destination:"))) {
         ++m_streams;
-        m_stage = m_streams <= 1 ? QStringLiteral("video") : QStringLiteral("audio");
+        m_stage = isAudioFormat(m_format) || m_streams > 1 ? QStringLiteral("audio")
+                                                          : QStringLiteral("video");
         if (m_streams > 1)
             m_progress = 0.0; // each new stream starts its own bar
         m_stallTimeout.setInterval(m_stallTimeoutMs);
@@ -551,7 +597,19 @@ void Backend::handleDownloadOutput(const QString &line)
         m_stage = QStringLiteral("merging");
         m_progress = 1.0;
         // Merging is local work and can be silent for minutes, so restart the
-        // watchdog with the longer merge timeout instead of the network one.
+        // watchdog with the longer post-processing timeout instead of the
+        // network one.
+        m_stallTimeout.setInterval(kMergeTimeoutMs);
+        m_stallTimeout.start();
+        emit progressChanged();
+        return;
+    }
+
+    if (line.contains(QStringLiteral("[ExtractAudio]"))) {
+        m_stage = QStringLiteral("converting");
+        m_progress = 1.0;
+        // Extracting audio is local work with the same silent-ffmpeg risk as
+        // merging, so it restarts the same long watchdog.
         m_stallTimeout.setInterval(kMergeTimeoutMs);
         m_stallTimeout.start();
         emit progressChanged();
@@ -601,7 +659,7 @@ void Backend::download()
         return;
     }
     if (!QFileInfo(m_ffmpeg).isExecutable()) {
-        finishWithError(tr("ffmpeg is required to merge the video and audio."));
+        finishWithError(tr("ffmpeg is required to process the download."));
         return;
     }
     if (!QDir().mkpath(m_destination)) {
@@ -631,7 +689,7 @@ void Backend::download()
     emit progressChanged();
     setStatus(Downloading);
     m_stallTimeout.setInterval(m_stallTimeoutMs);
-    m_downloadProcess.start(m_ytdlp, downloadArguments(m_url, m_fileName, cacheDir));
+    m_downloadProcess.start(m_ytdlp, downloadArguments(m_url, m_fileName, cacheDir, m_format));
     if (m_status != Downloading) { // a synchronous FailedToStart already stopped it
         removeCache();
         return;

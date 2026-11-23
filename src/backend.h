@@ -8,6 +8,7 @@
 class Backend : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString url READ url WRITE setUrl NOTIFY urlChanged)
+    Q_PROPERTY(QString format READ format WRITE setFormat NOTIFY formatChanged)
     Q_PROPERTY(QString title READ title NOTIFY titleChanged)
     Q_PROPERTY(QString fileName READ fileName WRITE setFileName NOTIFY fileNameChanged)
     Q_PROPERTY(Status status READ status NOTIFY statusChanged)
@@ -40,6 +41,7 @@ public:
     ~Backend() override;
 
     QString url() const { return m_url; }
+    QString format() const { return m_format; }
     QString title() const { return m_title; }
     QString fileName() const { return m_fileName; }
     Status status() const { return m_status; }
@@ -55,6 +57,7 @@ public:
     bool canDownload() const;
 
     void setUrl(const QString &url);
+    void setFormat(const QString &id);
     void setFileName(const QString &name);
     Q_INVOKABLE void resolve();
     Q_INVOKABLE void download();
@@ -70,12 +73,14 @@ public:
     static QString sanitizeName(const QString &title);
     static bool targetExists(const QString &directory, const QString &name);
     static QStringList resolveArguments(const QString &url);
-    static QStringList downloadArguments(const QString &url, const QString &name, const QString &cacheDir);
+    static QStringList downloadArguments(const QString &url, const QString &name,
+                                         const QString &cacheDir, const QString &format);
     static QString findDownloadedFile(const QString &directory);
     static bool moveWithoutReplacing(const QString &source, const QString &target, QString *error = nullptr);
 
 signals:
     void urlChanged();
+    void formatChanged();
     void titleChanged();
     void fileNameChanged();
     void statusChanged();
@@ -112,6 +117,7 @@ private:
     int m_stallTimeoutMs;
 
     QString m_url;
+    QString m_format = QStringLiteral("audio-wav");
     QString m_title;
     QString m_fileName;
     QString m_outputPath;
