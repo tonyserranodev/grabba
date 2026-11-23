@@ -191,6 +191,88 @@ private slots:
         QCOMPARE(Backend::parseTitle("\n\n"), QString());
     }
 
+    void downloadMovesTheFileIntoTheDestination()
+    {
+        QTemporaryDir dir;
+        const QString out = dir.path() + "/out";
+        QVERIFY(QDir().mkpath(out));
+        Backend backend(fakeDownloader(dir), "/bin/true", out, dir.path() + "/cache");
+        backend.setUrl("https://youtu.be/abc");
+        backend.setFileName("My Video");
+        QSignalSpy spy(&backend, &Backend::finished);
+        backend.download();
+        QTRY_COMPARE(backend.status(), Backend::Done);
+        QCOMPARE(backend.outputPath(), out + "/My Video.mp4");
+        QCOMPARE(readFile(out + "/My Video.mp4"), QByteArray("video-bytes"));
+        QVERIFY(!QDir(dir.path() + "/cache").exists() || QDir(dir.path() + "/cache").isEmpty());
+        QCOMPARE(spy.first().first().toBool(), true);
+    }
+
+    void downloadRefusesToReplaceAnExistingFile()
+    {
+        QTemporaryDir dir;
+        const QString out = dir.path() + "/out";
+        QVERIFY(QDir().mkpath(out));
+        QVERIFY(writeFile(out + "/My Video.mp4", "keep me"));
+        Backend backend(fakeDownloader(dir, "touch '" + dir.path().toUtf8() + "/ran'\n"),
+                        "/bin/true", out, dir.path() + "/cache");
+        backend.setUrl("https://youtu.be/abc");
+        backend.setFileName("My Video");
+        backend.download();
+        QTRY_COMPARE(backend.status(), Backend::Error);
+        QVERIFY(backend.errorMessage().contains("already exists"));
+        QCOMPARE(readFile(out + "/My Video.mp4"), QByteArray("keep me"));
+        QVERIFY(!QFile::exists(dir.path() + "/ran"));
+    }
+
+    void downloadReportsYtdlpFailureAndLeavesNoFile()
+    {
+        QTemporaryDir dir;
+        const QString out = dir.path() + "/out";
+        QVERIFY(QDir().mkpath(out));
+        Backend backend(fakeYtdlp(dir, "echo 'ERROR: disk full' >&2\nexit 1\n"), "/bin/true", out,
+                        dir.path() + "/cache");
+        backend.setUrl("https://youtu.be/abc");
+        backend.setFileName("My Video");
+        backend.download();
+        QTRY_COMPARE(backend.status(), Backend::Error);
+        QVERIFY(backend.errorMessage().contains("disk full"));
+        QVERIFY(QDir(out).isEmpty());
+    }
+
+    void downloadNeedsFfmpeg()
+    {
+        QTemporaryDir dir;
+        Backend backend(fakeDownloader(dir), "/nonexistent/ffmpeg", dir.path() + "/out",
+                        dir.path() + "/cache");
+        backend.setUrl("https://youtu.be/abc");
+        backend.setFileName("My Video");
+        backend.download();
+        QCOMPARE(backend.status(), Backend::Error);
+        QVERIFY(backend.errorMessage().contains("ffmpeg"));
+    }
+
+    void findDownloadedFileSkipsPartials()
+    {
+        QTemporaryDir dir;
+        QVERIFY(writeFile(dir.path() + "/a.mp4", "0123456789"));
+        QVERIFY(writeFile(dir.path() + "/a.part", "012345678901234567890123456789"));
+        QVERIFY(writeFile(dir.path() + "/.hidden", "0123456789012345678901234567890123456789"));
+        QCOMPARE(Backend::findDownloadedFile(dir.path()), dir.path() + "/a.mp4");
+    }
+
+    void moveWithoutReplacingKeepsTheTarget()
+    {
+        QTemporaryDir dir;
+        QVERIFY(writeFile(dir.path() + "/source.mp4", "new"));
+        QVERIFY(writeFile(dir.path() + "/target.mp4", "old"));
+        QString error;
+        QVERIFY(!Backend::moveWithoutReplacing(dir.path() + "/source.mp4", dir.path() + "/target.mp4", &error));
+        QVERIFY(!error.isEmpty());
+        QCOMPARE(readFile(dir.path() + "/target.mp4"), QByteArray("old"));
+        QCOMPARE(readFile(dir.path() + "/source.mp4"), QByteArray("new"));
+    }
+
     void themeFallsBack()
     {
         QTemporaryDir dir;
@@ -255,6 +337,24 @@ private:
         const QString path = dir.filePath("yt-dlp");
         writeFile(path, "#!/bin/sh\n" + body, true);
         return path;
+    }
+
+    static QString fakeDownloader(const QTemporaryDir &dir, const QByteArray &extra = {})
+    {
+        const QByteArray body =
+            "out=''\nprev=''\nfor a in \"$@\"; do [ \"$prev\" = '-o' ] && out=\"$a\"; prev=\"$a\"; done\n"
+            "out=$(printf '%s' \"$out\" | sed 's/%(ext)s/mp4/')\n"
+            "printf 'video-bytes' > \"$out\"\n"
+            "echo 'download:11/11/0/0'\n" + extra;
+        return fakeYtdlp(dir, body);
+    }
+
+    static QByteArray readFile(const QString &path)
+    {
+        QFile file(path);
+        if (!file.open(QIODevice::ReadOnly))
+            return {};
+        return file.readAll();
     }
 
     static bool writeFile(const QString &path, const QByteArray &contents, bool executable = false)

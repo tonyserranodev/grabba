@@ -1,8 +1,16 @@
 #include "backend.h"
 
+#include <QDesktopServices>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QStandardPaths>
+#include <QUuid>
+#include <QUrl>
+
+#ifdef Q_OS_UNIX
+#include <unistd.h>
+#endif
 
 namespace {
 constexpr int kMaxNameBytes = 180;
@@ -31,6 +39,13 @@ QString resolveYtdlp(const QString &path)
     if (!path.isEmpty())
         return path;
     return environmentFirst("GRABBA_YTDLP", QStandardPaths::findExecutable("yt-dlp"));
+}
+
+QString resolveFfmpeg(const QString &path)
+{
+    if (!path.isEmpty())
+        return path;
+    return environmentFirst("GRABBA_FFMPEG", QStandardPaths::findExecutable("ffmpeg"));
 }
 
 QString resolveDestination(const QString &path)
@@ -160,7 +175,7 @@ Backend::Backend(const QString &ytdlp, const QString &ffmpeg, const QString &des
                  const QString &cacheRoot, int resolveTimeoutMs, int stallTimeoutMs, QObject *parent)
     : QObject(parent),
       m_ytdlp(resolveYtdlp(ytdlp)),
-      m_ffmpeg(ffmpeg),
+      m_ffmpeg(resolveFfmpeg(ffmpeg)),
       m_destination(resolveDestination(destination)),
       m_cacheRoot(resolveCacheRoot(cacheRoot)),
       m_resolveTimeoutMs(resolveTimeoutMs),
@@ -171,6 +186,8 @@ Backend::Backend(const QString &ytdlp, const QString &ffmpeg, const QString &des
     connect(&m_process, &QProcess::finished, this, &Backend::onResolveFinished);
     connect(&m_process, &QProcess::errorOccurred, this, &Backend::onProcessError);
     connect(&m_resolveTimeout, &QTimer::timeout, this, &Backend::onResolveTimeout);
+    connect(&m_downloadProcess, &QProcess::finished, this, &Backend::onDownloadFinished);
+    connect(&m_downloadProcess, &QProcess::errorOccurred, this, &Backend::onDownloadProcessError);
 }
 
 bool Backend::busy() const
@@ -189,6 +206,8 @@ void Backend::setStatus(Status status)
         return;
     m_status = status;
     emit statusChanged();
+    emit busyChanged();
+    emit canDownloadChanged();
 }
 
 void Backend::fail(const QString &message)
@@ -207,6 +226,7 @@ void Backend::setUrl(const QString &url)
     m_url = normalizeUrl(url);
     m_title.clear();
     m_outputPath.clear();
+    emit outputPathChanged();
     m_errorMessage.clear();
     m_nameEdited = false;
     setStatus(Empty);
@@ -220,6 +240,7 @@ void Backend::setFileName(const QString &name)
     m_fileName = name;
     m_nameEdited = true;
     emit fileNameChanged();
+    emit canDownloadChanged();
 }
 
 void Backend::resolve()
@@ -305,4 +326,204 @@ void Backend::onResolveTimeout()
         m_process.waitForFinished(1000);
     }
     fail(QStringLiteral("The link took too long to answer."));
+}
+
+void Backend::resetProgress()
+{
+    m_progress = 0.0;
+    m_stage.clear();
+    m_speed.clear();
+    m_eta.clear();
+}
+
+void Backend::removeCache()
+{
+    if (m_cacheDir.isEmpty())
+        return;
+    QDir(m_cacheDir).removeRecursively();
+    m_cacheDir.clear();
+}
+
+void Backend::finishWithError(const QString &message)
+{
+    ++m_generation; // discard callbacks from a process that is winding down
+    if (m_downloadProcess.state() != QProcess::NotRunning) {
+        m_downloadProcess.kill();
+        m_downloadProcess.waitForFinished(1000);
+    }
+    removeCache();
+    m_errorMessage = message;
+    emit errorMessageChanged();
+    setStatus(Error);
+    emit finished(false);
+}
+
+void Backend::download()
+{
+    if (busy())
+        return;
+    if (m_url.isEmpty()) {
+        finishWithError(QStringLiteral("Paste a link first."));
+        return;
+    }
+    if (m_fileName.isEmpty()) {
+        finishWithError(QStringLiteral("Give the file a name first."));
+        return;
+    }
+    if (!QFileInfo(m_ffmpeg).isExecutable()) {
+        finishWithError(QStringLiteral("ffmpeg is required to merge the video and audio."));
+        return;
+    }
+    if (targetExists(m_destination, m_fileName)) {
+        finishWithError(QString("A file named \"%1\" already exists in ~/Samples.").arg(m_fileName));
+        return;
+    }
+
+    const QString cacheDir = m_cacheRoot + QLatin1Char('/') +
+                             QUuid::createUuid().toString(QUuid::WithoutBraces);
+    if (!QDir().mkpath(cacheDir)) {
+        finishWithError(QStringLiteral("The download cache could not be created."));
+        return;
+    }
+    m_cacheDir = cacheDir;
+
+    ++m_generation;
+    m_processGeneration = m_generation;
+    m_errorMessage.clear();
+    m_outputPath.clear();
+    emit errorMessageChanged();
+    emit outputPathChanged();
+    resetProgress();
+    setStatus(Downloading);
+    m_downloadProcess.start(m_ytdlp, downloadArguments(m_url, m_fileName, cacheDir));
+    if (m_status != Downloading) // a synchronous FailedToStart already stopped it
+        removeCache();
+}
+
+void Backend::openDestination()
+{
+    QDesktopServices::openUrl(QUrl::fromLocalFile(m_destination));
+}
+
+void Backend::onDownloadFinished(int exitCode, QProcess::ExitStatus exitStatus)
+{
+    if (m_status != Downloading || m_processGeneration != m_generation)
+        return;
+
+    if (exitCode != 0 || exitStatus != QProcess::NormalExit) {
+        finishWithError(firstErrorLine(m_downloadProcess.readAllStandardError()));
+        return;
+    }
+
+    const QString file = findDownloadedFile(m_cacheDir);
+    if (file.isEmpty()) {
+        finishWithError(QStringLiteral("yt-dlp finished but produced no file."));
+        return;
+    }
+
+    QString error;
+    const QString target = m_destination + QLatin1Char('/') + QFileInfo(file).fileName();
+    if (!moveWithoutReplacing(file, target, &error)) {
+        finishWithError(error.isEmpty() ? QStringLiteral("Could not save the file.") : error);
+        return;
+    }
+
+    m_outputPath = target;
+    emit outputPathChanged();
+    removeCache();
+    setStatus(Done);
+    emit finished(true);
+}
+
+void Backend::onDownloadProcessError(QProcess::ProcessError error)
+{
+    if (m_status != Downloading || m_processGeneration != m_generation ||
+        error != QProcess::FailedToStart)
+        return;
+    finishWithError(QStringLiteral("yt-dlp could not be started."));
+}
+
+QString Backend::findDownloadedFile(const QString &directory)
+{
+    const QDir dir(directory);
+    const QFileInfoList entries =
+        dir.entryInfoList(QDir::Files | QDir::Hidden | QDir::NoSymLinks);
+    QString largest;
+    qint64 largestSize = -1;
+    for (const QFileInfo &entry : entries) {
+        const QString name = entry.fileName();
+        if (name.startsWith(QLatin1Char('.')) ||
+            name.endsWith(QStringLiteral(".part")) ||
+            name.endsWith(QStringLiteral(".ytdl")) ||
+            name.endsWith(QStringLiteral(".temp")))
+            continue;
+        if (entry.size() > largestSize) {
+            largestSize = entry.size();
+            largest = entry.absoluteFilePath();
+        }
+    }
+    return largest;
+}
+
+bool Backend::moveWithoutReplacing(const QString &source, const QString &target, QString *error)
+{
+    // A hard link is an atomic no-replace move: it fails if the name is taken.
+    // QFile::link() makes a *symbolic* link on Unix, which would dangle once the
+    // cache is removed, so use the real link() syscall there.
+#ifdef Q_OS_UNIX
+    if (::link(QFile::encodeName(source).constData(), QFile::encodeName(target).constData()) == 0) {
+        QFile::remove(source);
+        return true;
+    }
+#endif
+    if (QFileInfo::exists(target)) {
+        if (error)
+            *error = QStringLiteral("the name is already taken");
+        return false;
+    }
+
+    // Different filesystems: create the target exclusively, then copy.
+    QFile input(source);
+    QFile output(target);
+    if (!input.open(QIODevice::ReadOnly)) {
+        if (error)
+            *error = QStringLiteral("could not read the downloaded file.");
+        return false;
+    }
+    if (!output.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
+        if (error)
+            *error = QStringLiteral("could not create the destination file.");
+        return false;
+    }
+
+    const auto copyFailed = [&](const QString &message) {
+        output.close();
+        output.remove();
+        if (error)
+            *error = message;
+        return false;
+    };
+
+    QByteArray buffer(64 * 1024, Qt::Uninitialized);
+    while (true) {
+        const qint64 read = input.read(buffer.data(), buffer.size());
+        if (read < 0)
+            return copyFailed(QStringLiteral("could not read the downloaded file."));
+        if (read == 0)
+            break;
+        qint64 written = 0;
+        while (written < read) {
+            const qint64 n = output.write(buffer.constData() + written, read - written);
+            if (n <= 0)
+                return copyFailed(QStringLiteral("could not write the destination file."));
+            written += n;
+        }
+    }
+    if (!output.flush() || output.error() != QFileDevice::NoError)
+        return copyFailed(QStringLiteral("could not write the destination file."));
+
+    output.close();
+    input.close();
+    QFile::remove(source);
+    return true;
 }

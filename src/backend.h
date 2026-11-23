@@ -13,6 +13,9 @@ class Backend : public QObject {
     Q_PROPERTY(Status status READ status NOTIFY statusChanged)
     Q_PROPERTY(QString errorMessage READ errorMessage NOTIFY errorMessageChanged)
     Q_PROPERTY(QString destination READ destination NOTIFY destinationChanged)
+    Q_PROPERTY(QString outputPath READ outputPath NOTIFY outputPathChanged)
+    Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
+    Q_PROPERTY(bool canDownload READ canDownload NOTIFY canDownloadChanged)
 
 public:
     enum Status { Empty, Resolving, Ready, Downloading, Done, Error };
@@ -29,6 +32,7 @@ public:
     Status status() const { return m_status; }
     QString errorMessage() const { return m_errorMessage; }
     QString destination() const { return m_destination; }
+    QString outputPath() const { return m_outputPath; }
 
     bool busy() const;
     bool canDownload() const;
@@ -36,6 +40,8 @@ public:
     void setUrl(const QString &url);
     void setFileName(const QString &name);
     Q_INVOKABLE void resolve();
+    Q_INVOKABLE void download();
+    Q_INVOKABLE void openDestination();
 
     static QString parseTitle(const QByteArray &output);
 
@@ -44,6 +50,8 @@ public:
     static bool targetExists(const QString &directory, const QString &name);
     static QStringList resolveArguments(const QString &url);
     static QStringList downloadArguments(const QString &url, const QString &name, const QString &cacheDir);
+    static QString findDownloadedFile(const QString &directory);
+    static bool moveWithoutReplacing(const QString &source, const QString &target, QString *error = nullptr);
 
 signals:
     void urlChanged();
@@ -52,14 +60,22 @@ signals:
     void statusChanged();
     void errorMessageChanged();
     void destinationChanged();
+    void outputPathChanged();
+    void busyChanged();
+    void canDownloadChanged();
     void resolved(bool ok);
     void finished(bool ok);
 
 private:
     void setStatus(Status status);
     void fail(const QString &message);
+    void finishWithError(const QString &message);
+    void removeCache();
+    void resetProgress();
     void onResolveFinished(int exitCode, QProcess::ExitStatus exitStatus);
+    void onDownloadFinished(int exitCode, QProcess::ExitStatus exitStatus);
     void onProcessError(QProcess::ProcessError error);
+    void onDownloadProcessError(QProcess::ProcessError error);
     void onResolveTimeout();
 
     QString m_ytdlp;
@@ -74,15 +90,24 @@ private:
     QString m_fileName;
     QString m_outputPath;
     QString m_errorMessage;
+    QString m_cacheDir;
     Status m_status = Empty;
     bool m_nameEdited = false;
 
+    // Values reset for each download; Task 6 feeds and exposes them.
+    double m_progress = 0.0;
+    QString m_stage;
+    QString m_speed;
+    QString m_eta;
+
     // Async callbacks are only honoured while they belong to the current
-    // resolve cycle. setUrl() and resolve() bump the generation; the value
-    // captured when a process starts is compared in every callback.
+    // resolve/download cycle. setUrl(), resolve() and download() bump the
+    // generation; the value captured when a process starts is compared in
+    // every callback.
     quint64 m_generation = 0;
     quint64 m_processGeneration = 0;
 
     QProcess m_process;
+    QProcess m_downloadProcess;
     QTimer m_resolveTimeout;
 };
