@@ -2,6 +2,7 @@
 
 #include <QDir>
 #include <QFileInfo>
+#include <QStandardPaths>
 
 namespace {
 constexpr int kMaxNameBytes = 180;
@@ -17,6 +18,50 @@ bool isForbiddenNameChar(QChar ch)
 bool isTrimmedNameChar(QChar ch)
 {
     return ch == QLatin1Char(' ') || ch == QLatin1Char('.');
+}
+
+QString environmentFirst(const char *name, const QString &fallback)
+{
+    const QString value = qEnvironmentVariable(name);
+    return value.isEmpty() ? fallback : value;
+}
+
+QString resolveYtdlp(const QString &path)
+{
+    if (!path.isEmpty())
+        return path;
+    return environmentFirst("GRABBA_YTDLP", QStandardPaths::findExecutable("yt-dlp"));
+}
+
+QString resolveDestination(const QString &path)
+{
+    if (!path.isEmpty())
+        return path;
+    return environmentFirst("GRABBA_DESTINATION", QDir::homePath() + "/Samples");
+}
+
+QString resolveCacheRoot(const QString &path)
+{
+    if (!path.isEmpty())
+        return path;
+    return environmentFirst("GRABBA_CACHE",
+                            QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) +
+                                "/grabba");
+}
+
+QString firstErrorLine(const QByteArray &output)
+{
+    QString last;
+    const QStringList lines = QString::fromUtf8(output).split(QLatin1Char('\n'));
+    for (const QString &raw : lines) {
+        const QString line = raw.trimmed();
+        if (line.isEmpty())
+            continue;
+        last = line;
+        if (line.startsWith(QStringLiteral("ERROR:"), Qt::CaseInsensitive))
+            return line;
+    }
+    return last.isEmpty() ? QStringLiteral("yt-dlp failed.") : last;
 }
 } // namespace
 
@@ -109,4 +154,148 @@ QStringList Backend::downloadArguments(const QString &url, const QString &name, 
                            "%(progress.speed)s/%(progress.eta)s"),
             QStringLiteral("-o"), cacheDir + QLatin1Char('/') + name + QStringLiteral(".%(ext)s"),
             QStringLiteral("--"), url};
+}
+
+Backend::Backend(const QString &ytdlp, const QString &ffmpeg, const QString &destination,
+                 const QString &cacheRoot, int resolveTimeoutMs, int stallTimeoutMs, QObject *parent)
+    : QObject(parent),
+      m_ytdlp(resolveYtdlp(ytdlp)),
+      m_ffmpeg(ffmpeg),
+      m_destination(resolveDestination(destination)),
+      m_cacheRoot(resolveCacheRoot(cacheRoot)),
+      m_resolveTimeoutMs(resolveTimeoutMs),
+      m_stallTimeoutMs(stallTimeoutMs)
+{
+    m_resolveTimeout.setSingleShot(true);
+    m_resolveTimeout.setInterval(m_resolveTimeoutMs);
+    connect(&m_process, &QProcess::finished, this, &Backend::onResolveFinished);
+    connect(&m_process, &QProcess::errorOccurred, this, &Backend::onProcessError);
+    connect(&m_resolveTimeout, &QTimer::timeout, this, &Backend::onResolveTimeout);
+}
+
+bool Backend::busy() const
+{
+    return m_status == Resolving || m_status == Downloading;
+}
+
+bool Backend::canDownload() const
+{
+    return m_status == Ready && !m_fileName.isEmpty();
+}
+
+void Backend::setStatus(Status status)
+{
+    if (m_status == status)
+        return;
+    m_status = status;
+    emit statusChanged();
+}
+
+void Backend::fail(const QString &message)
+{
+    m_errorMessage = message;
+    emit errorMessageChanged();
+    setStatus(Error);
+    emit resolved(false);
+}
+
+void Backend::setUrl(const QString &url)
+{
+    if (busy())
+        return;
+    m_url = normalizeUrl(url);
+    m_title.clear();
+    m_outputPath.clear();
+    m_errorMessage.clear();
+    m_nameEdited = false;
+    setStatus(Empty);
+    emit urlChanged();
+    emit titleChanged();
+    emit errorMessageChanged();
+}
+
+void Backend::setFileName(const QString &name)
+{
+    m_fileName = name;
+    m_nameEdited = true;
+    emit fileNameChanged();
+}
+
+void Backend::resolve()
+{
+    if (busy())
+        return;
+    const QString link = normalizeUrl(m_url);
+    if (link.isEmpty() || (!link.startsWith(QStringLiteral("http://"), Qt::CaseInsensitive) &&
+                           !link.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive))) {
+        m_errorMessage = QStringLiteral("That doesn't look like a link.");
+        emit errorMessageChanged();
+        setStatus(Error);
+        emit resolved(false);
+        return;
+    }
+
+    m_url = link;
+    m_errorMessage.clear();
+    emit errorMessageChanged();
+    setStatus(Resolving);
+    m_process.start(m_ytdlp, resolveArguments(m_url));
+    m_resolveTimeout.start();
+}
+
+QString Backend::parseTitle(const QByteArray &output)
+{
+    const QStringList lines = QString::fromUtf8(output).split(QLatin1Char('\n'));
+    for (const QString &line : lines) {
+        const QString trimmed = line.trimmed();
+        if (!trimmed.isEmpty())
+            return trimmed;
+    }
+    return QString();
+}
+
+void Backend::onResolveFinished(int exitCode, QProcess::ExitStatus exitStatus)
+{
+    m_resolveTimeout.stop();
+    if (m_status != Resolving)
+        return;
+
+    const QByteArray output = m_process.readAllStandardOutput();
+    const QByteArray errors = m_process.readAllStandardError();
+    if (exitCode != 0 || exitStatus != QProcess::NormalExit) {
+        fail(firstErrorLine(errors));
+        return;
+    }
+
+    const QString title = parseTitle(output);
+    if (title.isEmpty()) {
+        fail(QStringLiteral("yt-dlp did not return a title."));
+        return;
+    }
+
+    m_title = title;
+    emit titleChanged();
+    if (!m_nameEdited) {
+        m_fileName = sanitizeName(title);
+        emit fileNameChanged();
+    }
+    setStatus(Ready);
+    emit resolved(true);
+}
+
+void Backend::onProcessError(QProcess::ProcessError error)
+{
+    if (m_status != Resolving || error != QProcess::FailedToStart)
+        return;
+    m_resolveTimeout.stop();
+    fail(QStringLiteral("yt-dlp could not be started."));
+}
+
+void Backend::onResolveTimeout()
+{
+    if (m_status != Resolving)
+        return;
+    fail(QStringLiteral("The link took too long to answer."));
+    if (m_process.state() != QProcess::NotRunning)
+        m_process.kill();
 }

@@ -65,6 +65,81 @@ private slots:
         QCOMPARE(args.mid(args.size() - 2), QStringList({"--", "https://youtu.be/abc"}));
     }
 
+    void resolveSetsTitleAndSuggestedName()
+    {
+        QTemporaryDir dir;
+        Backend backend(fakeYtdlp(dir, "echo 'My Video'\n"), "/bin/true", dir.path() + "/out",
+                        dir.path() + "/cache");
+        backend.setUrl("https://youtu.be/abc");
+        QSignalSpy spy(&backend, &Backend::resolved);
+        backend.resolve();
+        QTRY_COMPARE(backend.status(), Backend::Ready);
+        QCOMPARE(backend.title(), QString("My Video"));
+        QCOMPARE(backend.fileName(), QString("My Video"));
+        QCOMPARE(spy.count(), 1);
+        QCOMPARE(spy.first().first().toBool(), true);
+    }
+
+    void resolveKeepsAnEditedName()
+    {
+        QTemporaryDir dir;
+        Backend backend(fakeYtdlp(dir, "echo 'My Video'\n"), "/bin/true", dir.path() + "/out",
+                        dir.path() + "/cache");
+        backend.setUrl("https://youtu.be/abc");
+        backend.setFileName("Mine");
+        backend.resolve();
+        QTRY_COMPARE(backend.status(), Backend::Ready);
+        QCOMPARE(backend.fileName(), QString("Mine"));
+    }
+
+    void resolveReportsAFailure()
+    {
+        QTemporaryDir dir;
+        Backend backend(fakeYtdlp(dir, "echo 'ERROR: Video unavailable' >&2\nexit 1\n"), "/bin/true",
+                        dir.path() + "/out", dir.path() + "/cache");
+        backend.setUrl("https://youtu.be/abc");
+        backend.resolve();
+        QTRY_COMPARE(backend.status(), Backend::Error);
+        QVERIFY(backend.errorMessage().contains("Video unavailable"));
+    }
+
+    void resolveTimesOut()
+    {
+        QTemporaryDir dir;
+        Backend backend(fakeYtdlp(dir, "sleep 5\n"), "/bin/true", dir.path() + "/out",
+                        dir.path() + "/cache", 100);
+        backend.setUrl("https://youtu.be/abc");
+        backend.resolve();
+        QTRY_COMPARE(backend.status(), Backend::Error);
+        QVERIFY(backend.errorMessage().contains("took too long"));
+    }
+
+    void resolveRejectsTextThatIsNotALink()
+    {
+        QTemporaryDir dir;
+        Backend backend(fakeYtdlp(dir, "echo 'My Video'\n"), "/bin/true", dir.path() + "/out",
+                        dir.path() + "/cache");
+        backend.setUrl("not a link");
+        backend.resolve();
+        QCOMPARE(backend.status(), Backend::Error);
+    }
+
+    void resolveReportsMissingYtdlp()
+    {
+        QTemporaryDir dir;
+        Backend backend("/nonexistent/yt-dlp", "/bin/true", dir.path() + "/out", dir.path() + "/cache");
+        backend.setUrl("https://youtu.be/abc");
+        backend.resolve();
+        QTRY_COMPARE(backend.status(), Backend::Error);
+        QVERIFY(backend.errorMessage().contains("could not be started"));
+    }
+
+    void parseTitleTakesTheFirstNonEmptyLine()
+    {
+        QCOMPARE(Backend::parseTitle("\n  My Video \nsecond\n"), QString("My Video"));
+        QCOMPARE(Backend::parseTitle("\n\n"), QString());
+    }
+
     void themeFallsBack()
     {
         QTemporaryDir dir;
@@ -124,6 +199,13 @@ private slots:
     }
 
 private:
+    static QString fakeYtdlp(const QTemporaryDir &dir, const QByteArray &body)
+    {
+        const QString path = dir.filePath("yt-dlp");
+        writeFile(path, "#!/bin/sh\n" + body, true);
+        return path;
+    }
+
     static bool writeFile(const QString &path, const QByteArray &contents, bool executable = false)
     {
         QFile file(path);
