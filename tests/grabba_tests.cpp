@@ -640,6 +640,60 @@ private slots:
         QCOMPARE(backend.stage(), QStringLiteral("converting"));
     }
 
+    void formatChangeMidDownloadDoesNotRelabelTheStage()
+    {
+        QTemporaryDir dir;
+        const QString out = dir.path() + "/out";
+        QVERIFY(QDir().mkpath(out));
+        const QString marker = dir.path() + "/args";
+        const QByteArray body =
+            "case \"$*\" in *--print*) echo 'My Video'; exit 0;; esac\n"
+            "printf '%s\\n' \"$*\" > '" + marker.toUtf8() + "'\n"
+            "sleep 0.6\n"
+            "echo '[download] Destination: My Video.webm'\n"
+            "sleep 5\n";
+        Backend backend(fakeYtdlp(dir, body), "/bin/true", out, dir.path() + "/cache");
+        QVERIFY(resolveReady(backend));
+        QCOMPARE(backend.format(), QStringLiteral("audio-wav"));
+        backend.setFileName("My Video");
+        backend.download();
+        QTRY_COMPARE(backend.status(), Backend::Downloading);
+
+        // The property may change mid-run, but the running download keeps the
+        // format it started with for both its arguments and its stage labels.
+        backend.setFormat(QStringLiteral("video-best"));
+        QCOMPARE(backend.format(), QStringLiteral("video-best"));
+
+        QTRY_VERIFY(!backend.stage().isEmpty());
+        QCOMPARE(backend.stage(), QStringLiteral("audio"));
+        const QByteArray arguments = readFile(marker);
+        QVERIFY(arguments.contains("bestaudio/best"));
+        QVERIFY(!arguments.contains("height<="));
+        backend.cancel();
+    }
+
+    void extractAudioClearsSpeedAndEta()
+    {
+        QTemporaryDir dir;
+        const QString out = dir.path() + "/out";
+        QVERIFY(QDir().mkpath(out));
+        const QByteArray body =
+            "case \"$*\" in *--print*) echo 'My Video'; exit 0;; esac\n"
+            "echo '[download] Destination: My Video.webm'\n"
+            "echo 'grabba:500/1000/2048/12'\n"
+            "echo '[ExtractAudio] Destination: My Video.wav'\n"
+            "sleep 5\n";
+        Backend backend(fakeYtdlp(dir, body), "/bin/true", out, dir.path() + "/cache");
+        QVERIFY(resolveReady(backend));
+        backend.setFileName("My Video");
+        backend.download();
+        QTRY_COMPARE(backend.stage(), QStringLiteral("converting"));
+        QCOMPARE(backend.progress(), 1.0);
+        QCOMPARE(backend.speed(), QString());
+        QCOMPARE(backend.eta(), QString());
+        backend.cancel();
+    }
+
     void audioProgressLinesStillParse()
     {
         QTemporaryDir dir;

@@ -120,6 +120,39 @@ ApplicationWindow {
             }
 
             Label {
+                text: qsTr("Format")
+                font.bold: true
+                Layout.topMargin: 6
+            }
+
+            ComboBox {
+                id: formatPicker
+                objectName: "formatPicker"
+                Layout.fillWidth: true
+                enabled: backend.status !== Backend.Downloading
+                model: [
+                    { text: qsTr("Audio · WAV"), formatId: "audio-wav" },
+                    { text: qsTr("Audio · FLAC"), formatId: "audio-flac" },
+                    { text: qsTr("Video · Best"), formatId: "video-best" },
+                    { text: qsTr("Video · 2160p"), formatId: "video-2160p" },
+                    { text: qsTr("Video · 1440p"), formatId: "video-1440p" },
+                    { text: qsTr("Video · 1080p"), formatId: "video-1080p" },
+                    { text: qsTr("Video · 720p"), formatId: "video-720p" },
+                    { text: qsTr("Video · 480p"), formatId: "video-480p" }
+                ]
+                textRole: "text"
+                valueRole: "formatId"
+                Material.roundedScale: Math.min(4, theme.radius)
+                function syncToBackend() {
+                    currentIndex = indexOfValue(backend.format)
+                }
+                Component.onCompleted: syncToBackend()
+                onActivated: function(index) {
+                    backend.format = model[index].formatId
+                }
+            }
+
+            Label {
                 text: qsTr("Saving to %1").arg(backend.destination)
                 Layout.fillWidth: true
                 Layout.topMargin: 2
@@ -142,6 +175,7 @@ ApplicationWindow {
                 spacing: 12
 
                 Label {
+                    objectName: "statusLabel"
                     text: statusLine()
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
@@ -390,6 +424,9 @@ ApplicationWindow {
             if (backend.status !== Backend.Empty)
                 resolveTimer.stop()
         }
+        function onFormatChanged() {
+            formatPicker.syncToBackend()
+        }
     }
 
     function statusLine() {
@@ -400,6 +437,9 @@ ApplicationWindow {
             parts.push(qsTr("Downloading audio"))
         else if (backend.stage === "merging")
             parts.push(qsTr("Merging audio and video"))
+        else if (backend.stage === "converting")
+            parts.push(backend.format === "audio-flac" ? qsTr("Converting to FLAC")
+                                                       : qsTr("Converting to WAV"))
         if (backend.speed.length > 0)
             parts.push(qsTr("Speed: %1").arg(backend.speed))
         if (backend.eta.length > 0)
@@ -410,7 +450,8 @@ ApplicationWindow {
     Shortcut {
         sequence: "Space"
         context: Qt.ApplicationShortcut
-        enabled: !urlField.activeFocus && !nameField.activeFocus && backend.canDownload
+        enabled: !urlField.activeFocus && !nameField.activeFocus
+                 && !formatPicker.activeFocus && backend.canDownload
         onActivated: {
             resolveTimer.stop()
             backend.download()

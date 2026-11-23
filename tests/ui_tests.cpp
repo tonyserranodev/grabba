@@ -26,6 +26,12 @@ class UiTests : public QObject {
         return QMetaObject::invokeMethod(object, method, Qt::DirectConnection, QGenericArgument());
     }
 
+    static bool activate(QObject *object, int index)
+    {
+        return QMetaObject::invokeMethod(object, "activated", Qt::DirectConnection,
+                                         Q_ARG(int, index));
+    }
+
     static void type(QQuickWindow *window, const QString &text)
     {
         for (QChar ch : text)
@@ -97,7 +103,7 @@ class UiTests : public QObject {
                                      "case \"$*\" in *--print*) %1; exit 0;; esac\n"
                                      "prev=''\n"
                                      "for a in \"$@\"; do\n"
-                                     "  if [ \"$prev\" = '-o' ]; then touch '%2'; echo $$ > '%3'; fi\n"
+                                     "  if [ \"$prev\" = '-o' ]; then printf '%s\\n' \"$*\" > '%2'; echo $$ > '%3'; fi\n"
                                      "  prev=\"$a\"\n"
                                      "done\n"
                                      "sleep 5\n")
@@ -415,6 +421,104 @@ private slots:
 
         ui.backend.setFileName(QStringLiteral("Programmatic Name"));
         QCOMPARE(nameField->property("text").toString(), QStringLiteral("Programmatic Name"));
+    }
+
+    void formatPickerDefaultsToAudioWav()
+    {
+        Fixture ui;
+        QVERIFY(ui.window);
+        ui.resolveReady();
+
+        QObject *picker = ui.find("formatPicker");
+        QVERIFY(picker);
+        QCOMPARE(picker->property("count").toInt(), 8);
+        QCOMPARE(picker->property("currentIndex").toInt(), 0);
+        QCOMPARE(picker->property("displayText").toString(), QStringLiteral("Audio · WAV"));
+        QCOMPARE(ui.backend.format(), QStringLiteral("audio-wav"));
+
+        QString seventh;
+        QVERIFY(QMetaObject::invokeMethod(picker, "textAt", Qt::DirectConnection,
+                                          Q_RETURN_ARG(QString, seventh), Q_ARG(int, 6)));
+        QCOMPARE(seventh, QStringLiteral("Video · 720p"));
+    }
+
+    void formatPickerChoosesTheCappedVideo()
+    {
+        Fixture ui;
+        QVERIFY(ui.window);
+        ui.resolveReady();
+
+        QObject *picker = ui.find("formatPicker");
+        QVERIFY(picker);
+        QCOMPARE(picker->property("currentIndex").toInt(), 0);
+
+        // "Video · 720p" is the seventh entry; activating it is the same
+        // signal a person's pick emits.
+        QVERIFY(activate(picker, 6));
+        QCOMPARE(ui.backend.format(), QStringLiteral("video-720p"));
+        QCOMPARE(picker->property("displayText").toString(), QStringLiteral("Video · 720p"));
+
+        // Space outside the text fields starts the download with that format.
+        QObject *urlField = ui.find("urlField");
+        QObject *nameField = ui.find("nameField");
+        QVERIFY(urlField);
+        QVERIFY(nameField);
+        QVERIFY(urlField->setProperty("focus", false));
+        QVERIFY(nameField->setProperty("focus", false));
+        QVERIFY(invoke(ui.window->contentItem(), "forceActiveFocus"));
+
+        QTest::keyClick(ui.window, Qt::Key_Space);
+        QTRY_VERIFY(QFile::exists(ui.marker));
+        QCOMPARE(ui.backend.status(), Backend::Downloading);
+
+        QFile marker(ui.marker);
+        QVERIFY(marker.open(QIODevice::ReadOnly));
+        const QByteArray arguments = marker.readAll();
+        QVERIFY(arguments.contains("bestvideo*[height<=720]+bestaudio/best[height<=720]"));
+    }
+
+    void convertingStatusNamesTheTargetFormat()
+    {
+        const QString body = QStringLiteral(
+            "echo 'My Video'; exit 0;; esac\n"
+            "echo '[download] Destination: My Video.webm'\n"
+            "echo 'grabba:100/100/2048/12'\n"
+            "echo '[ExtractAudio] Destination: My Video.wav'\n"
+            "sleep 5\n");
+
+        {
+            Fixture ui(body);
+            QVERIFY(ui.window);
+            ui.resolveReady();
+            QObject *status = ui.find("statusLabel");
+            QObject *picker = ui.find("formatPicker");
+            QVERIFY(status);
+            QVERIFY(picker);
+
+            ui.backend.download();
+            QTRY_COMPARE(status->property("text").toString(),
+                         QStringLiteral("Converting to WAV"));
+            // A stale speed or ETA must not sit behind the converting label.
+            QVERIFY(!status->property("text").toString().contains(QStringLiteral("Speed:")));
+            QVERIFY(!status->property("text").toString().contains(QStringLiteral("ETA:")));
+            // The format is fixed for the whole run.
+            QVERIFY(!picker->property("enabled").toBool());
+            ui.backend.cancel();
+        }
+
+        {
+            Fixture ui(body);
+            QVERIFY(ui.window);
+            ui.resolveReady();
+            QObject *status = ui.find("statusLabel");
+            QVERIFY(status);
+
+            ui.backend.setFormat(QStringLiteral("audio-flac"));
+            ui.backend.download();
+            QTRY_COMPARE(status->property("text").toString(),
+                         QStringLiteral("Converting to FLAC"));
+            ui.backend.cancel();
+        }
     }
 
     void windowRenders()

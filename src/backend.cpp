@@ -583,8 +583,8 @@ void Backend::handleDownloadOutput(const QString &line)
 
     if (line.contains(QStringLiteral("[download] Destination:"))) {
         ++m_streams;
-        m_stage = isAudioFormat(m_format) || m_streams > 1 ? QStringLiteral("audio")
-                                                          : QStringLiteral("video");
+        m_stage = isAudioFormat(m_downloadFormat) || m_streams > 1 ? QStringLiteral("audio")
+                                                                   : QStringLiteral("video");
         if (m_streams > 1)
             m_progress = 0.0; // each new stream starts its own bar
         m_stallTimeout.setInterval(m_stallTimeoutMs);
@@ -608,11 +608,16 @@ void Backend::handleDownloadOutput(const QString &line)
     if (line.contains(QStringLiteral("[ExtractAudio]"))) {
         m_stage = QStringLiteral("converting");
         m_progress = 1.0;
+        // The network figures belong to the stream that just finished; only
+        // the converting label should show while ffmpeg decodes.
+        m_speed.clear();
+        m_eta.clear();
         // Extracting audio is local work with the same silent-ffmpeg risk as
         // merging, so it restarts the same long watchdog.
         m_stallTimeout.setInterval(kMergeTimeoutMs);
         m_stallTimeout.start();
         emit progressChanged();
+        return;
     }
 }
 
@@ -678,6 +683,7 @@ void Backend::download()
         return;
     }
     m_cacheDir = cacheDir;
+    m_downloadFormat = m_format;
 
     ++m_generation;
     m_processGeneration = m_generation;
@@ -689,7 +695,8 @@ void Backend::download()
     emit progressChanged();
     setStatus(Downloading);
     m_stallTimeout.setInterval(m_stallTimeoutMs);
-    m_downloadProcess.start(m_ytdlp, downloadArguments(m_url, m_fileName, cacheDir, m_format));
+    m_downloadProcess.start(m_ytdlp,
+                            downloadArguments(m_url, m_fileName, cacheDir, m_downloadFormat));
     if (m_status != Downloading) { // a synchronous FailedToStart already stopped it
         removeCache();
         return;

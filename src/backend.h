@@ -123,6 +123,10 @@ private:
     QString m_outputPath;
     QString m_errorMessage;
     QString m_cacheDir;
+    // The format the running download started with. The live property may
+    // change mid-run; this snapshot keeps its arguments and stage labels
+    // consistent.
+    QString m_downloadFormat = QStringLiteral("audio-wav");
     Status m_status = Empty;
     bool m_nameEdited = false;
 
