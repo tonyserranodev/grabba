@@ -386,6 +386,37 @@ private slots:
         QVERIFY(QDir(ui.destination).isEmpty());
     }
 
+    void programmaticUrlAppearsWhileTheFieldIsFocused()
+    {
+        Fixture ui;
+        QVERIFY(ui.window);
+        QObject *urlField = ui.find("urlField");
+        QVERIFY(urlField);
+        QTRY_VERIFY(urlField->property("activeFocus").toBool());
+
+        // grabba open <url> sets the URL after the engine loads, while the
+        // field already has focus.
+        ui.backend.setUrl(QStringLiteral("https://youtu.be/programmatic"));
+        QCOMPARE(urlField->property("text").toString(),
+                 QStringLiteral("https://youtu.be/programmatic"));
+        QVERIFY(urlField->property("activeFocus").toBool());
+    }
+
+    void programmaticNameAppearsWhileTheFieldIsFocused()
+    {
+        Fixture ui;
+        QVERIFY(ui.window);
+        ui.resolveReady();
+
+        QObject *nameField = ui.find("nameField");
+        QVERIFY(nameField);
+        QVERIFY(nameField->setProperty("focus", true));
+        QTRY_VERIFY(nameField->property("activeFocus").toBool());
+
+        ui.backend.setFileName(QStringLiteral("Programmatic Name"));
+        QCOMPARE(nameField->property("text").toString(), QStringLiteral("Programmatic Name"));
+    }
+
     void windowRenders()
     {
         Fixture ui(QString(), true);
@@ -393,6 +424,14 @@ private slots:
         ui.resolveReady();
         QTRY_VERIFY(ui.window->isExposed());
         QTest::qWait(300);
+
+        // The screenshot must show a filled link and title, not an empty box.
+        QObject *urlField = ui.find("urlField");
+        QObject *nameField = ui.find("nameField");
+        QVERIFY(urlField);
+        QVERIFY(nameField);
+        QVERIFY(!urlField->property("text").toString().isEmpty());
+        QVERIFY(!nameField->property("text").toString().isEmpty());
 
         const QImage frame = ui.window->grabWindow();
         QVERIFY(frame.save(ui.screenshot));

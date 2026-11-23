@@ -55,8 +55,10 @@ ApplicationWindow {
                     id: urlField
                     objectName: "urlField"
                     Layout.fillWidth: true
+                    property bool userEditing: false
                     enabled: backend.status !== Backend.Downloading
                     onTextEdited: {
+                        userEditing = true
                         backend.url = text
                         // Only a complete http(s) prefix is worth resolving;
                         // typing the rest must not lock the field mid-word.
@@ -64,6 +66,12 @@ ApplicationWindow {
                             resolveTimer.restart()
                         else
                             resolveTimer.stop()
+                    }
+                    onActiveFocusChanged: {
+                        if (!activeFocus) {
+                            userEditing = false
+                            text = backend.url // show the normalized value
+                        }
                     }
                     onAccepted: {
                         resolveTimer.stop()
@@ -73,14 +81,6 @@ ApplicationWindow {
                             backend.resolve()
                     }
                     Component.onCompleted: forceActiveFocus()
-                }
-
-                Binding {
-                    target: urlField
-                    property: "text"
-                    value: backend.url
-                    when: !urlField.activeFocus
-                    restoreMode: Binding.RestoreNone
                 }
 
                 BusyIndicator {
@@ -101,20 +101,22 @@ ApplicationWindow {
                 id: nameField
                 objectName: "nameField"
                 Layout.fillWidth: true
+                property bool userEditing: false
                 enabled: backend.title.length > 0 && backend.status !== Backend.Downloading
-                onTextEdited: backend.fileName = text
+                onTextEdited: {
+                    userEditing = true
+                    backend.fileName = text
+                }
+                onActiveFocusChanged: {
+                    if (!activeFocus) {
+                        userEditing = false
+                        text = backend.fileName
+                    }
+                }
                 onAccepted: {
                     resolveTimer.stop()
                     backend.download()
                 }
-            }
-
-            Binding {
-                target: nameField
-                property: "text"
-                value: backend.fileName
-                when: !nameField.activeFocus
-                restoreMode: Binding.RestoreNone
             }
 
             Label {
@@ -368,6 +370,16 @@ ApplicationWindow {
 
     Connections {
         target: backend
+        function onUrlChanged() {
+            // Programmatic changes (grabba open <url>, setUrl) must show even
+            // while the field has focus; only the person's own typing is kept.
+            if (!urlField.userEditing)
+                urlField.text = backend.url
+        }
+        function onFileNameChanged() {
+            if (!nameField.userEditing)
+                nameField.text = backend.fileName
+        }
         function onTitleChanged() {
             // The suggested name arrives just after this signal; select it once
             // the text binding has caught up so typing replaces the whole name.
