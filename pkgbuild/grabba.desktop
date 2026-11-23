@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Grabba
+Comment=Download a YouTube link at the best quality into ~/Samples
+Exec=grabba open %u
+Icon=grabba
+Terminal=false
+Categories=AudioVideo;Utility;
+StartupWMClass=grabba
