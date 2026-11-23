@@ -3,6 +3,8 @@ set -eu
 
 ROOT="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 
+"$ROOT/bin/build"
+
 mkdir -p "$ROOT/build/grabba_tests"
 cd "$ROOT/build/grabba_tests"
 qmake6 "$ROOT/tests/grabba_tests.pro"

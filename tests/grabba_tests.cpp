@@ -1,5 +1,10 @@
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QProcess>
+#include <QProcessEnvironment>
 #include <QStringList>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -410,6 +415,60 @@ private slots:
         QVERIFY(translator.translate("Main", "Quit").isNull());
     }
 
+    void cliDownloadsAndPrintsJson()
+    {
+        QTemporaryDir dir;
+        const QString out = dir.path() + "/out";
+        QVERIFY(QDir().mkpath(out));
+        const QString ytdlp = fakeDownloaderWithTitle(dir); // echoes "Cli Video" for --print
+        QProcess process;
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert("GRABBA_YTDLP", ytdlp);
+        env.insert("GRABBA_DESTINATION", out);
+        env.insert("GRABBA_CACHE", dir.path() + "/cache");
+        process.setProcessEnvironment(env);
+        process.start(QCoreApplication::applicationDirPath() + "/../grabba",
+                      {"https://youtu.be/abc", "--name", "Cli Name", "--json"});
+        QVERIFY(process.waitForFinished(10000));
+        QCOMPARE(process.exitCode(), 0);
+        const QJsonObject object = QJsonDocument::fromJson(process.readAllStandardOutput()).object();
+        QCOMPARE(object.value("path").toString(), out + "/Cli Name.mp4");
+        QCOMPARE(object.value("title").toString(), QString("Cli Video"));
+        QCOMPARE(object.value("name").toString(), QString("Cli Name"));
+        QVERIFY(QFile::exists(out + "/Cli Name.mp4"));
+    }
+
+    void cliFailsOnABadLink()
+    {
+        QTemporaryDir dir;
+        QProcess process;
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert("GRABBA_YTDLP", fakeYtdlp(dir, "echo 'ERROR: Video unavailable' >&2\nexit 1\n"));
+        env.insert("GRABBA_DESTINATION", dir.path() + "/out");
+        process.setProcessEnvironment(env);
+        process.start(QCoreApplication::applicationDirPath() + "/../grabba",
+                      {"https://youtu.be/abc", "--json"});
+        QVERIFY(process.waitForFinished(10000));
+        QCOMPARE(process.exitCode(), 1);
+        QVERIFY(process.readAllStandardError().contains("Video unavailable"));
+    }
+
+    void cliHelpAndVersion()
+    {
+        const QString binary = QCoreApplication::applicationDirPath() + "/../grabba";
+        QProcess help;
+        help.start(binary, {"--help"});
+        QVERIFY(help.waitForFinished(5000));
+        QCOMPARE(help.exitCode(), 0);
+        QVERIFY(help.readAllStandardOutput().contains("grabba <url>"));
+
+        QProcess version;
+        version.start(binary, {"--version"});
+        QVERIFY(version.waitForFinished(5000));
+        QCOMPARE(version.exitCode(), 0);
+        QVERIFY(version.readAllStandardOutput().contains("0.1.0"));
+    }
+
 private:
     static QString fakeYtdlp(const QTemporaryDir &dir, const QByteArray &body)
     {
@@ -426,6 +485,16 @@ private:
             "printf 'video-bytes' > \"$out\"\n"
             "echo 'download:11/11/0/0'\n" + extra;
         return fakeYtdlp(dir, body);
+    }
+
+    static QString fakeDownloaderWithTitle(const QTemporaryDir &dir)
+    {
+        return fakeYtdlp(dir,
+            "case \"$*\" in *--print*) echo 'Cli Video'; exit 0;; esac\n"
+            "out=''\nprev=''\nfor a in \"$@\"; do [ \"$prev\" = '-o' ] && out=\"$a\"; prev=\"$a\"; done\n"
+            "out=$(printf '%s' \"$out\" | sed 's/%(ext)s/mp4/')\n"
+            "printf 'video-bytes' > \"$out\"\n"
+            "echo 'download:11/11/0/0'\n");
     }
 
     static QByteArray readFile(const QString &path)

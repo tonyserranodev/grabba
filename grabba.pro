@@ -4,10 +4,12 @@ TARGET = grabba
 TEMPLATE = app
 HEADERS += \
     src/backend.h \
+    src/cli.h \
     src/theme.h \
     src/translator.h
 SOURCES += \
     src/main.cpp \
+    src/cli.cpp \
     src/backend.cpp \
     src/theme.cpp \
     src/translator.cpp

@@ -3,18 +3,53 @@
 #include <QQmlContext>
 #include <QQmlEngine>
 #include <QQuickStyle>
+#include <QTextStream>
 #include <QUrl>
 
 #include "backend.h"
+#include "cli.h"
 #include "theme.h"
 #include "translator.h"
 
+namespace {
+constexpr char kVersion[] = "0.1.0";
+}
+
 int main(int argc, char *argv[])
 {
+    // Help, version and usage errors need no application (and must print
+    // nothing extra), so the grammar is parsed before QGuiApplication exists.
+    const CliOptions options = parseCli(argc, argv);
+    if (!options.error.isEmpty()) {
+        QTextStream err(stderr);
+        err << "grabba: " << options.error << '\n';
+        printHelp();
+        return 2;
+    }
+
+    switch (options.mode) {
+    case CliOptions::Help:
+        printHelp();
+        return 0;
+    case CliOptions::Version:
+        QTextStream(stdout) << "grabba " << kVersion << '\n';
+        return 0;
+    case CliOptions::SkillInstall:
+        return installSkill();
+    case CliOptions::Download:
+        qputenv("QT_QPA_PLATFORM", "offscreen");
+        break;
+    case CliOptions::Gui:
+        break;
+    }
+
     QGuiApplication app(argc, argv);
     app.setApplicationName("grabba");
-    app.setApplicationVersion("0.1.0");
+    app.setApplicationVersion(kVersion);
     app.setDesktopFileName("grabba");
+
+    if (options.mode == CliOptions::Download)
+        return runDownload(options);
 
     QQuickStyle::setStyle("Material");
 
@@ -37,6 +72,11 @@ int main(int argc, char *argv[])
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
         return 1;
+
+    if (!options.url.isEmpty()) {
+        backend.setUrl(options.url);
+        backend.resolve();
+    }
 
     return app.exec();
 }
