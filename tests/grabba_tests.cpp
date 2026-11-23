@@ -649,7 +649,6 @@ private slots:
         const QByteArray body =
             "case \"$*\" in *--print*) echo 'My Video'; exit 0;; esac\n"
             "printf '%s\\n' \"$*\" > '" + marker.toUtf8() + "'\n"
-            "sleep 0.6\n"
             "echo '[download] Destination: My Video.webm'\n"
             "sleep 5\n";
         Backend backend(fakeYtdlp(dir, body), "/bin/true", out, dir.path() + "/cache");
@@ -657,18 +656,24 @@ private slots:
         QCOMPARE(backend.format(), QStringLiteral("audio-wav"));
         backend.setFileName("My Video");
         backend.download();
-        QTRY_COMPARE(backend.status(), Backend::Downloading);
+        QCOMPARE(backend.status(), Backend::Downloading);
 
-        // The property may change mid-run, but the running download keeps the
-        // format it started with for both its arguments and its stage labels.
-        backend.setFormat(QStringLiteral("video-best"));
-        QCOMPARE(backend.format(), QStringLiteral("video-best"));
+        // Before the event loop can deliver the fake's first output, the
+        // property changes. The run must keep the format it started with for
+        // both its arguments and its stage labels.
+        backend.setFormat(QStringLiteral("video-720p"));
+        QCOMPARE(backend.format(), QStringLiteral("video-720p"));
+        QCOMPARE(backend.downloadFormat(), QStringLiteral("audio-wav"));
 
         QTRY_VERIFY(!backend.stage().isEmpty());
         QCOMPARE(backend.stage(), QStringLiteral("audio"));
+
+        QTRY_VERIFY(QFile::exists(marker));
         const QByteArray arguments = readFile(marker);
-        QVERIFY(arguments.contains("bestaudio/best"));
-        QVERIFY(!arguments.contains("height<="));
+        QVERIFY(arguments.contains("--audio-format wav"));
+        // video-best's selector also contains bestaudio/best, so the height
+        // cap is the discriminator that cannot pass by accident.
+        QVERIFY(!arguments.contains("height<=720"));
         backend.cancel();
     }
 

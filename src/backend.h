@@ -9,6 +9,7 @@ class Backend : public QObject {
     Q_OBJECT
     Q_PROPERTY(QString url READ url WRITE setUrl NOTIFY urlChanged)
     Q_PROPERTY(QString format READ format WRITE setFormat NOTIFY formatChanged)
+    Q_PROPERTY(QString downloadFormat READ downloadFormat NOTIFY downloadFormatChanged)
     Q_PROPERTY(QString title READ title NOTIFY titleChanged)
     Q_PROPERTY(QString fileName READ fileName WRITE setFileName NOTIFY fileNameChanged)
     Q_PROPERTY(Status status READ status NOTIFY statusChanged)
@@ -42,6 +43,10 @@ public:
 
     QString url() const { return m_url; }
     QString format() const { return m_format; }
+    // The format of the running (or most recent) download, frozen when it
+    // started. QML uses it for download-stage labels so a later property
+    // change cannot rename the work in progress.
+    QString downloadFormat() const { return m_downloadFormat; }
     QString title() const { return m_title; }
     QString fileName() const { return m_fileName; }
     Status status() const { return m_status; }
@@ -81,6 +86,7 @@ public:
 signals:
     void urlChanged();
     void formatChanged();
+    void downloadFormatChanged();
     void titleChanged();
     void fileNameChanged();
     void statusChanged();

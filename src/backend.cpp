@@ -683,7 +683,10 @@ void Backend::download()
         return;
     }
     m_cacheDir = cacheDir;
-    m_downloadFormat = m_format;
+    if (m_downloadFormat != m_format) {
+        m_downloadFormat = m_format;
+        emit downloadFormatChanged();
+    }
 
     ++m_generation;
     m_processGeneration = m_generation;

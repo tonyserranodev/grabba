@@ -39,8 +39,8 @@ class UiTests : public QObject {
     }
 
     // A whole window per case: temp destination/cache, a fake yt-dlp that
-    // answers --print with a single-word title and touches a marker when the
-    // download arguments carry -o, then sleeps so the window stays busy.
+    // answers --print with a single-word title, records the download arguments
+    // when they carry -o, then runs the download body (a sleep by default).
     struct Fixture {
         QTemporaryDir dir;
         QString marker = dir.filePath("marker");
@@ -48,6 +48,7 @@ class UiTests : public QObject {
         QString destination;
         QString screenshot = QCoreApplication::applicationDirPath() + "/../screenshot.png";
         QString titleAnswer;
+        QString downloadBody;
         Backend backend;
         Theme theme;
         Translator translator;
@@ -57,10 +58,12 @@ class UiTests : public QObject {
         // neutralDestination is only used for the screenshot: no file is written
         // there, so the window can show a readable ~/Samples-style path.
         Fixture(const QString &answer = QStringLiteral("echo 'Video'"),
-                bool neutralDestination = false)
+                bool neutralDestination = false,
+                const QString &download = QStringLiteral("sleep 5"))
             : destination(neutralDestination ? QStringLiteral("/home/you/Samples")
                                              : dir.filePath("out")),
               titleAnswer(answer.isEmpty() ? QStringLiteral("echo 'Video'") : answer),
+              downloadBody(download.isEmpty() ? QStringLiteral("sleep 5") : download),
               backend(fakeYtdlp(), "/bin/true", destination, dir.filePath("cache")),
               theme(dir.filePath("current")),
               translator(dir.filePath("language"), dir.path())
@@ -106,8 +109,8 @@ class UiTests : public QObject {
                                      "  if [ \"$prev\" = '-o' ]; then printf '%s\\n' \"$*\" > '%2'; echo $$ > '%3'; fi\n"
                                      "  prev=\"$a\"\n"
                                      "done\n"
-                                     "sleep 5\n")
-                                     .arg(titleAnswer, marker, pidFile);
+                                     "%4\n")
+                                     .arg(titleAnswer, marker, pidFile, downloadBody);
             const QString path = dir.filePath("yt-dlp");
             QFile file(path);
             if (file.open(QIODevice::WriteOnly)) {
@@ -480,14 +483,13 @@ private slots:
     void convertingStatusNamesTheTargetFormat()
     {
         const QString body = QStringLiteral(
-            "echo 'My Video'; exit 0;; esac\n"
             "echo '[download] Destination: My Video.webm'\n"
             "echo 'grabba:100/100/2048/12'\n"
             "echo '[ExtractAudio] Destination: My Video.wav'\n"
             "sleep 5\n");
 
         {
-            Fixture ui(body);
+            Fixture ui(QStringLiteral("echo 'My Video'"), false, body);
             QVERIFY(ui.window);
             ui.resolveReady();
             QObject *status = ui.find("statusLabel");
@@ -502,12 +504,13 @@ private slots:
             QVERIFY(!status->property("text").toString().contains(QStringLiteral("Speed:")));
             QVERIFY(!status->property("text").toString().contains(QStringLiteral("ETA:")));
             // The format is fixed for the whole run.
+            QCOMPARE(ui.backend.status(), Backend::Downloading);
             QVERIFY(!picker->property("enabled").toBool());
             ui.backend.cancel();
         }
 
         {
-            Fixture ui(body);
+            Fixture ui(QStringLiteral("echo 'My Video'"), false, body);
             QVERIFY(ui.window);
             ui.resolveReady();
             QObject *status = ui.find("statusLabel");
@@ -519,6 +522,32 @@ private slots:
                          QStringLiteral("Converting to FLAC"));
             ui.backend.cancel();
         }
+    }
+
+    void convertingStatusKeepsTheStartedFormat()
+    {
+        const QString body = QStringLiteral(
+            "echo '[download] Destination: My Video.webm'\n"
+            "echo 'grabba:100/100/2048/12'\n"
+            "echo '[ExtractAudio] Destination: My Video.wav'\n"
+            "sleep 5\n");
+        Fixture ui(QStringLiteral("echo 'My Video'"), false, body);
+        QVERIFY(ui.window);
+        ui.resolveReady();
+        QObject *status = ui.find("statusLabel");
+        QVERIFY(status);
+        QCOMPARE(ui.backend.format(), QStringLiteral("audio-wav"));
+
+        ui.backend.download(); // starts as WAV
+        QCOMPARE(ui.backend.status(), Backend::Downloading);
+        // The property may move mid-run; the visible stage must not follow it.
+        ui.backend.setFormat(QStringLiteral("audio-flac"));
+        QCOMPARE(ui.backend.format(), QStringLiteral("audio-flac"));
+        QCOMPARE(ui.backend.downloadFormat(), QStringLiteral("audio-wav"));
+
+        QTRY_COMPARE(status->property("text").toString(),
+                     QStringLiteral("Converting to WAV"));
+        ui.backend.cancel();
     }
 
     void windowRenders()
