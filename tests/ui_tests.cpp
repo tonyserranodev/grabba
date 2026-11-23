@@ -1,7 +1,9 @@
+#include <QColor>
 #include <QCoreApplication>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QImage>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQmlEngine>
@@ -24,26 +26,40 @@ class UiTests : public QObject {
         return QMetaObject::invokeMethod(object, method, Qt::DirectConnection, QGenericArgument());
     }
 
+    static void type(QQuickWindow *window, const QString &text)
+    {
+        for (QChar ch : text)
+            QTest::keyClick(window, ch.unicode());
+    }
+
     // A whole window per case: temp destination/cache, a fake yt-dlp that
     // answers --print with a single-word title and touches a marker when the
     // download arguments carry -o, then sleeps so the window stays busy.
     struct Fixture {
         QTemporaryDir dir;
         QString marker = dir.filePath("marker");
-        QString destination = dir.filePath("out");
+        QString destination;
         QString screenshot = QCoreApplication::applicationDirPath() + "/../screenshot.png";
+        QString titleAnswer;
         Backend backend;
         Theme theme;
         Translator translator;
         QQmlApplicationEngine engine;
         QQuickWindow *window = nullptr;
 
-        Fixture()
-            : backend(fakeYtdlp(), "/bin/true", destination, dir.filePath("cache")),
+        // neutralDestination is only used for the screenshot: no file is written
+        // there, so the window can show a readable ~/Samples-style path.
+        Fixture(const QString &answer = QStringLiteral("echo 'Video'"),
+                bool neutralDestination = false)
+            : destination(neutralDestination ? QStringLiteral("/home/you/Samples")
+                                             : dir.filePath("out")),
+              titleAnswer(answer.isEmpty() ? QStringLiteral("echo 'Video'") : answer),
+              backend(fakeYtdlp(), "/bin/true", destination, dir.filePath("cache")),
               theme(dir.filePath("current")),
               translator(dir.filePath("language"), dir.path())
         {
-            QDir().mkpath(destination);
+            if (!neutralDestination)
+                QDir().mkpath(destination);
             engine.rootContext()->setContextProperty("backend", &backend);
             engine.rootContext()->setContextProperty("theme", &theme);
             engine.rootContext()->setContextProperty("translator", &translator);
@@ -77,14 +93,14 @@ class UiTests : public QObject {
         {
             const QString body = QStringLiteral(
                                      "#!/bin/sh\n"
-                                     "case \"$*\" in *--print*) echo 'Video'; exit 0;; esac\n"
+                                     "case \"$*\" in *--print*) %1; exit 0;; esac\n"
                                      "prev=''\n"
                                      "for a in \"$@\"; do\n"
-                                     "  if [ \"$prev\" = '-o' ]; then touch '%1'; fi\n"
+                                     "  if [ \"$prev\" = '-o' ]; then touch '%2'; fi\n"
                                      "  prev=\"$a\"\n"
                                      "done\n"
                                      "sleep 5\n")
-                                     .arg(marker);
+                                     .arg(titleAnswer, marker);
             const QString path = dir.filePath("yt-dlp");
             QFile file(path);
             if (file.open(QIODevice::WriteOnly)) {
@@ -193,6 +209,91 @@ private slots:
         QTRY_VERIFY(help->property("visible").toBool());
     }
 
+    void nameFieldResyncsAfterASecondResolve()
+    {
+        Fixture ui(QStringLiteral("case \"$*\" in *abc*) echo First;; *def*) echo Second;; esac"));
+        QVERIFY(ui.window);
+        ui.resolveReady();
+
+        QObject *nameField = ui.find("nameField");
+        QVERIFY(nameField);
+        QCOMPARE(nameField->property("text").toString(), QStringLiteral("First"));
+
+        // Type a name the way a person would; the Binding yields while focused.
+        QVERIFY(nameField->setProperty("focus", true));
+        QTRY_VERIFY(nameField->property("activeFocus").toBool());
+        QVERIFY(invoke(nameField, "selectAll"));
+        type(ui.window, QStringLiteral("Mine"));
+        QCOMPARE(ui.backend.fileName(), QStringLiteral("Mine"));
+        QCOMPARE(nameField->property("text").toString(), QStringLiteral("Mine"));
+
+        // While editing, an external backend change must not clobber the text.
+        ui.backend.setFileName(QStringLiteral("Elsewhere"));
+        QCOMPARE(nameField->property("text").toString(), QStringLiteral("Mine"));
+        ui.backend.setFileName(QStringLiteral("Mine"));
+
+        // Leaving the field lets the Binding push the edited value back.
+        QVERIFY(nameField->setProperty("focus", false));
+        QVERIFY(invoke(ui.window->contentItem(), "forceActiveFocus"));
+
+        // A second link resets nameEdited; the new suggestion must be visible.
+        ui.backend.setUrl("https://youtu.be/def");
+        QCOMPARE(ui.backend.status(), Backend::Empty);
+        QCOMPARE(ui.find("urlField")->property("text").toString(),
+                 QStringLiteral("https://youtu.be/def"));
+        ui.backend.resolve();
+        QTRY_COMPARE(ui.backend.status(), Backend::Ready);
+        QCOMPARE(ui.backend.title(), QStringLiteral("Second"));
+        QCOMPARE(ui.backend.fileName(), QStringLiteral("Second"));
+        QCOMPARE(nameField->property("text").toString(), QStringLiteral("Second"));
+    }
+
+    void enterDoesNotReResolveAfterTheTimerInterval()
+    {
+        Fixture ui;
+        QVERIFY(ui.window);
+        QObject *urlField = ui.find("urlField");
+        QVERIFY(urlField);
+        QTRY_VERIFY(urlField->property("activeFocus").toBool());
+
+        QSignalSpy resolved(&ui.backend, &Backend::resolved);
+        type(ui.window, QStringLiteral("https://youtu.be/abc"));
+        QTest::keyClick(ui.window, Qt::Key_Enter);
+        QTRY_COMPARE(ui.backend.status(), Backend::Ready);
+        QCOMPARE(ui.backend.title(), QStringLiteral("Video"));
+        QCOMPARE(resolved.count(), 1);
+
+        QTest::qWait(900); // well past the 700 ms debounce
+        QCOMPARE(ui.backend.status(), Backend::Ready);
+        QCOMPARE(ui.backend.title(), QStringLiteral("Video"));
+        QCOMPARE(resolved.count(), 1);
+    }
+
+    void helpOpensFromF1AndButtonButNotQuestionWhileTyping()
+    {
+        Fixture ui;
+        QVERIFY(ui.window);
+        QObject *help = ui.find("helpOverlay");
+        QObject *urlField = ui.find("urlField");
+        QVERIFY(help);
+        QVERIFY(urlField);
+        QTRY_VERIFY(urlField->property("activeFocus").toBool());
+
+        QTest::keyClick(ui.window, Qt::Key_Question);
+        QVERIFY(!help->property("visible").toBool());
+        QVERIFY(urlField->property("text").toString().contains('?'));
+
+        QTest::keyClick(ui.window, Qt::Key_F1);
+        QTRY_VERIFY(help->property("visible").toBool());
+        QTest::keyClick(ui.window, Qt::Key_F1);
+        QTRY_VERIFY(!help->property("visible").toBool());
+
+        QObject *helpButton = ui.find("helpButton");
+        QVERIFY(helpButton);
+        QVERIFY(invoke(helpButton, "clicked"));
+        QTRY_VERIFY(help->property("visible").toBool());
+    }
+
     void quitDialogKeepsDownloadingOnCancel()
     {
         Fixture ui;
@@ -219,14 +320,28 @@ private slots:
 
     void windowRenders()
     {
-        Fixture ui;
+        Fixture ui(QString(), true);
         QVERIFY(ui.window);
         ui.resolveReady();
         QTRY_VERIFY(ui.window->isExposed());
         QTest::qWait(300);
 
-        QVERIFY(ui.window->grabWindow().save(ui.screenshot));
+        const QImage frame = ui.window->grabWindow();
+        QVERIFY(frame.save(ui.screenshot));
         QVERIFY(QFileInfo(ui.screenshot).size() > 0);
+
+        // Size alone would also pass for a black frame.
+        bool hasContent = false;
+        const QColor background(0x0e, 0x0e, 0x10);
+        for (int y = 8; y < frame.height() && !hasContent; y += 16) {
+            for (int x = 8; x < frame.width(); x += 16) {
+                if (frame.pixelColor(x, y) != background) {
+                    hasContent = true;
+                    break;
+                }
+            }
+        }
+        QVERIFY(hasContent);
     }
 
     // Keep last: the Stop button quits the app once it has cancelled.

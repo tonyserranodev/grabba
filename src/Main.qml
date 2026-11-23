@@ -46,14 +46,24 @@ ApplicationWindow {
                     id: urlField
                     objectName: "urlField"
                     Layout.fillWidth: true
-                    text: backend.url
                     enabled: !backend.busy
                     onTextEdited: {
                         backend.url = text
                         resolveTimer.restart()
                     }
-                    onAccepted: backend.resolve()
+                    onAccepted: {
+                        resolveTimer.stop()
+                        backend.resolve()
+                    }
                     Component.onCompleted: forceActiveFocus()
+                }
+
+                Binding {
+                    target: urlField
+                    property: "text"
+                    value: backend.url
+                    when: !urlField.activeFocus
+                    restoreMode: Binding.RestoreNone
                 }
 
                 BusyIndicator {
@@ -74,10 +84,20 @@ ApplicationWindow {
                 id: nameField
                 objectName: "nameField"
                 Layout.fillWidth: true
-                text: backend.fileName
                 enabled: backend.title.length > 0 && !backend.busy
                 onTextEdited: backend.fileName = text
-                onAccepted: backend.download()
+                onAccepted: {
+                    resolveTimer.stop()
+                    backend.download()
+                }
+            }
+
+            Binding {
+                target: nameField
+                property: "text"
+                value: backend.fileName
+                when: !nameField.activeFocus
+                restoreMode: Binding.RestoreNone
             }
 
             Label {
@@ -196,6 +216,14 @@ ApplicationWindow {
                     color: "#808088"
                     font.pixelSize: 12
                 }
+
+                Button {
+                    id: helpButton
+                    objectName: "helpButton"
+                    text: qsTr("?")
+                    flat: true
+                    onClicked: win.helpVisible = true
+                }
             }
         }
     }
@@ -237,6 +265,8 @@ ApplicationWindow {
                 Label { text: qsTr("Q"); font.bold: true }
                 Label { text: qsTr("Quit, asking first during a download") }
                 Label { text: qsTr("?"); font.bold: true }
+                Label { text: qsTr("Show or hide this help") }
+                Label { text: qsTr("F1"); font.bold: true }
                 Label { text: qsTr("Show or hide this help") }
                 Label { text: qsTr("Ctrl+V"); font.bold: true }
                 Label { text: qsTr("Paste a link") }
@@ -302,6 +332,13 @@ ApplicationWindow {
     Shortcut {
         sequence: "?"
         context: Qt.ApplicationShortcut
+        enabled: !urlField.activeFocus && !nameField.activeFocus
+        onActivated: win.helpVisible = !win.helpVisible
+    }
+
+    Shortcut {
+        sequence: "F1"
+        context: Qt.ApplicationShortcut
         onActivated: win.helpVisible = !win.helpVisible
     }
 
@@ -319,6 +356,11 @@ ApplicationWindow {
             // the text binding has caught up so typing replaces the whole name.
             Qt.callLater(function() { nameField.selectAll() })
         }
+        function onStatusChanged() {
+            // An explicit resolve (Enter) must not be repeated by the debounce.
+            if (backend.status !== Backend.Empty)
+                resolveTimer.stop()
+        }
     }
 
     function statusLine() {
@@ -329,14 +371,17 @@ ApplicationWindow {
             parts.push(qsTr("Speed: %1").arg(backend.speed))
         if (backend.eta.length > 0)
             parts.push(qsTr("ETA: %1").arg(backend.eta))
-        return parts.join("  ·  ")
+        return parts.join(qsTr("  ·  "))
     }
 
     Shortcut {
         sequence: "Space"
         context: Qt.ApplicationShortcut
         enabled: !urlField.activeFocus && !nameField.activeFocus && backend.canDownload
-        onActivated: backend.download()
+        onActivated: {
+            resolveTimer.stop()
+            backend.download()
+        }
     }
 
     Shortcut {
