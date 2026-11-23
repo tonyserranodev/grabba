@@ -77,6 +77,12 @@ private:
     Status m_status = Empty;
     bool m_nameEdited = false;
 
+    // Async callbacks are only honoured while they belong to the current
+    // resolve cycle. setUrl() and resolve() bump the generation; the value
+    // captured when a process starts is compared in every callback.
+    quint64 m_generation = 0;
+    quint64 m_processGeneration = 0;
+
     QProcess m_process;
     QTimer m_resolveTimeout;
 };

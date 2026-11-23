@@ -203,6 +203,7 @@ void Backend::setUrl(const QString &url)
 {
     if (busy())
         return;
+    ++m_generation; // any in-flight process now belongs to the previous URL
     m_url = normalizeUrl(url);
     m_title.clear();
     m_outputPath.clear();
@@ -223,24 +224,23 @@ void Backend::setFileName(const QString &name)
 
 void Backend::resolve()
 {
-    if (busy())
+    if (busy() || m_process.state() != QProcess::NotRunning)
         return;
-    const QString link = normalizeUrl(m_url);
-    if (link.isEmpty() || (!link.startsWith(QStringLiteral("http://"), Qt::CaseInsensitive) &&
-                           !link.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive))) {
-        m_errorMessage = QStringLiteral("That doesn't look like a link.");
-        emit errorMessageChanged();
-        setStatus(Error);
-        emit resolved(false);
+    if (m_url.isEmpty() || (!m_url.startsWith(QStringLiteral("http://"), Qt::CaseInsensitive) &&
+                            !m_url.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive))) {
+        fail(QStringLiteral("That doesn't look like a link."));
         return;
     }
 
-    m_url = link;
+    ++m_generation;
+    m_processGeneration = m_generation;
     m_errorMessage.clear();
     emit errorMessageChanged();
     setStatus(Resolving);
-    m_process.start(m_ytdlp, resolveArguments(m_url));
     m_resolveTimeout.start();
+    m_process.start(m_ytdlp, resolveArguments(m_url));
+    if (m_status != Resolving) // a synchronous FailedToStart already stopped it
+        m_resolveTimeout.stop();
 }
 
 QString Backend::parseTitle(const QByteArray &output)
@@ -256,9 +256,9 @@ QString Backend::parseTitle(const QByteArray &output)
 
 void Backend::onResolveFinished(int exitCode, QProcess::ExitStatus exitStatus)
 {
-    m_resolveTimeout.stop();
-    if (m_status != Resolving)
+    if (m_status != Resolving || m_processGeneration != m_generation)
         return;
+    m_resolveTimeout.stop();
 
     const QByteArray output = m_process.readAllStandardOutput();
     const QByteArray errors = m_process.readAllStandardError();
@@ -285,7 +285,7 @@ void Backend::onResolveFinished(int exitCode, QProcess::ExitStatus exitStatus)
 
 void Backend::onProcessError(QProcess::ProcessError error)
 {
-    if (m_status != Resolving || error != QProcess::FailedToStart)
+    if (m_status != Resolving || m_processGeneration != m_generation || error != QProcess::FailedToStart)
         return;
     m_resolveTimeout.stop();
     fail(QStringLiteral("yt-dlp could not be started."));
@@ -293,9 +293,16 @@ void Backend::onProcessError(QProcess::ProcessError error)
 
 void Backend::onResolveTimeout()
 {
-    if (m_status != Resolving)
+    if (m_status != Resolving || m_processGeneration != m_generation)
         return;
-    fail(QStringLiteral("The link took too long to answer."));
-    if (m_process.state() != QProcess::NotRunning)
+
+    // Reap the process before notifying: a statusChanged/resolved slot may
+    // reenter setUrl()+resolve(), and QProcess cannot start a second process.
+    // The generation bump also discards the finished() delivered by the wait.
+    ++m_generation;
+    if (m_process.state() != QProcess::NotRunning) {
         m_process.kill();
+        m_process.waitForFinished(1000);
+    }
+    fail(QStringLiteral("The link took too long to answer."));
 }

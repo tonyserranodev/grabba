@@ -98,9 +98,12 @@ private slots:
         Backend backend(fakeYtdlp(dir, "echo 'ERROR: Video unavailable' >&2\nexit 1\n"), "/bin/true",
                         dir.path() + "/out", dir.path() + "/cache");
         backend.setUrl("https://youtu.be/abc");
+        QSignalSpy spy(&backend, &Backend::resolved);
         backend.resolve();
         QTRY_COMPARE(backend.status(), Backend::Error);
         QVERIFY(backend.errorMessage().contains("Video unavailable"));
+        QCOMPARE(spy.count(), 1);
+        QCOMPARE(spy.first().first().toBool(), false);
     }
 
     void resolveTimesOut()
@@ -109,9 +112,12 @@ private slots:
         Backend backend(fakeYtdlp(dir, "sleep 5\n"), "/bin/true", dir.path() + "/out",
                         dir.path() + "/cache", 100);
         backend.setUrl("https://youtu.be/abc");
+        QSignalSpy spy(&backend, &Backend::resolved);
         backend.resolve();
         QTRY_COMPARE(backend.status(), Backend::Error);
         QVERIFY(backend.errorMessage().contains("took too long"));
+        QCOMPARE(spy.count(), 1);
+        QCOMPARE(spy.first().first().toBool(), false);
     }
 
     void resolveRejectsTextThatIsNotALink()
@@ -129,9 +135,54 @@ private slots:
         QTemporaryDir dir;
         Backend backend("/nonexistent/yt-dlp", "/bin/true", dir.path() + "/out", dir.path() + "/cache");
         backend.setUrl("https://youtu.be/abc");
+        QSignalSpy spy(&backend, &Backend::resolved);
         backend.resolve();
         QTRY_COMPARE(backend.status(), Backend::Error);
         QVERIFY(backend.errorMessage().contains("could not be started"));
+        QCOMPARE(spy.count(), 1);
+        QCOMPARE(spy.first().first().toBool(), false);
+    }
+
+    void resolveAfterTimeoutUsesTheNewUrl()
+    {
+        QTemporaryDir dir;
+        const QByteArray script = "case \"$*\" in *first*) sleep 5;; *) echo 'Second Title';; esac\n";
+        Backend backend(fakeYtdlp(dir, script), "/bin/true", dir.path() + "/out",
+                        dir.path() + "/cache", 100);
+        backend.setUrl("https://youtu.be/first");
+        QSignalSpy spy(&backend, &Backend::resolved);
+        backend.resolve();
+        QTRY_COMPARE(backend.status(), Backend::Error);
+        QVERIFY(backend.errorMessage().contains("took too long"));
+
+        backend.setUrl("https://youtu.be/second");
+        backend.resolve();
+        QTRY_COMPARE(backend.status(), Backend::Ready);
+        QCOMPARE(backend.title(), QString("Second Title"));
+        QCOMPARE(spy.count(), 2);
+        QCOMPARE(spy.at(0).first().toBool(), false);
+        QCOMPARE(spy.at(1).first().toBool(), true);
+    }
+
+    void resolveRetryFromResolvedSlotUsesTheNewUrl()
+    {
+        QTemporaryDir dir;
+        const QByteArray script = "case \"$*\" in *first*) sleep 5;; *) echo 'Second Title';; esac\n";
+        int retries = 0;
+        Backend backend(fakeYtdlp(dir, script), "/bin/true", dir.path() + "/out",
+                        dir.path() + "/cache", 100);
+        backend.setUrl("https://youtu.be/first");
+        QSignalSpy spy(&backend, &Backend::resolved);
+        connect(&backend, &Backend::resolved, &backend, [&backend, &retries](bool ok) {
+            if (!ok && retries++ == 0) {
+                backend.setUrl("https://youtu.be/second");
+                backend.resolve();
+            }
+        });
+        backend.resolve();
+        QTRY_COMPARE(backend.status(), Backend::Ready);
+        QCOMPARE(backend.title(), QString("Second Title"));
+        QCOMPARE(spy.count(), 2);
     }
 
     void parseTitleTakesTheFirstNonEmptyLine()
