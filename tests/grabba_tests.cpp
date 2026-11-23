@@ -68,6 +68,9 @@ private slots:
         QVERIFY(!args.contains("--merge-output-format"));
         QCOMPARE(args.at(args.indexOf("-o") + 1), QString("/tmp/cache/My Video.%(ext)s"));
         QCOMPARE(args.mid(args.size() - 2), QStringList({"--", "https://youtu.be/abc"}));
+
+        const QStringList percent = Backend::downloadArguments("https://youtu.be/abc", "100%", "/tmp/cache");
+        QCOMPARE(percent.at(percent.indexOf("-o") + 1), QString("/tmp/cache/100%%.%(ext)s"));
     }
 
     void resolveSetsTitleAndSuggestedName()
@@ -202,7 +205,7 @@ private slots:
         const QString out = dir.path() + "/out";
         QVERIFY(QDir().mkpath(out));
         Backend backend(fakeDownloader(dir), "/bin/true", out, dir.path() + "/cache");
-        backend.setUrl("https://youtu.be/abc");
+        QVERIFY(resolveReady(backend));
         backend.setFileName("My Video");
         QSignalSpy spy(&backend, &Backend::finished);
         backend.download();
@@ -213,6 +216,34 @@ private slots:
         QCOMPARE(spy.first().first().toBool(), true);
     }
 
+    void downloadCreatesTheDestinationDirectory()
+    {
+        QTemporaryDir dir;
+        const QString out = dir.path() + "/fresh/out";
+        QVERIFY(!QDir(out).exists());
+        Backend backend(fakeDownloader(dir), "/bin/true", out, dir.path() + "/cache");
+        QVERIFY(resolveReady(backend));
+        backend.setFileName("My Video");
+        backend.download();
+        QTRY_COMPARE(backend.status(), Backend::Done);
+        QCOMPARE(readFile(out + "/My Video.mp4"), QByteArray("video-bytes"));
+    }
+
+    void downloadFailsEarlyWhenTheDestinationCannotBeCreated()
+    {
+        QTemporaryDir dir;
+        QVERIFY(writeFile(dir.path() + "/blocked", "not a directory"));
+        const QString out = dir.path() + "/blocked/out";
+        Backend backend(fakeDownloader(dir, "touch '" + dir.path().toUtf8() + "/ran'\n"), "/bin/true",
+                        out, dir.path() + "/cache");
+        QVERIFY(resolveReady(backend));
+        backend.setFileName("My Video");
+        backend.download();
+        QCOMPARE(backend.status(), Backend::Error);
+        QVERIFY(backend.errorMessage().contains("destination", Qt::CaseInsensitive));
+        QVERIFY(!QFile::exists(dir.path() + "/ran"));
+    }
+
     void downloadRefusesToReplaceAnExistingFile()
     {
         QTemporaryDir dir;
@@ -221,11 +252,12 @@ private slots:
         QVERIFY(writeFile(out + "/My Video.mp4", "keep me"));
         Backend backend(fakeDownloader(dir, "touch '" + dir.path().toUtf8() + "/ran'\n"),
                         "/bin/true", out, dir.path() + "/cache");
-        backend.setUrl("https://youtu.be/abc");
+        QVERIFY(resolveReady(backend));
         backend.setFileName("My Video");
         backend.download();
         QTRY_COMPARE(backend.status(), Backend::Error);
         QVERIFY(backend.errorMessage().contains("already exists"));
+        QVERIFY(backend.errorMessage().contains(out));
         QCOMPARE(readFile(out + "/My Video.mp4"), QByteArray("keep me"));
         QVERIFY(!QFile::exists(dir.path() + "/ran"));
     }
@@ -235,9 +267,11 @@ private slots:
         QTemporaryDir dir;
         const QString out = dir.path() + "/out";
         QVERIFY(QDir().mkpath(out));
-        Backend backend(fakeYtdlp(dir, "echo 'ERROR: disk full' >&2\nexit 1\n"), "/bin/true", out,
-                        dir.path() + "/cache");
-        backend.setUrl("https://youtu.be/abc");
+        Backend backend(fakeYtdlp(dir,
+                                   "case \"$*\" in *--print*) echo 'My Video'; exit 0;; esac\n"
+                                   "echo 'ERROR: disk full' >&2\nexit 1\n"),
+                        "/bin/true", out, dir.path() + "/cache");
+        QVERIFY(resolveReady(backend));
         backend.setFileName("My Video");
         backend.download();
         QTRY_COMPARE(backend.status(), Backend::Error);
@@ -250,11 +284,93 @@ private slots:
         QTemporaryDir dir;
         Backend backend(fakeDownloader(dir), "/nonexistent/ffmpeg", dir.path() + "/out",
                         dir.path() + "/cache");
-        backend.setUrl("https://youtu.be/abc");
+        QVERIFY(resolveReady(backend));
         backend.setFileName("My Video");
         backend.download();
         QCOMPARE(backend.status(), Backend::Error);
         QVERIFY(backend.errorMessage().contains("ffmpeg"));
+    }
+
+    void downloadRequiresReady()
+    {
+        QTemporaryDir dir;
+        const QString out = dir.path() + "/out";
+        Backend backend(fakeDownloader(dir), "/bin/true", out, dir.path() + "/cache");
+        QVERIFY(resolveReady(backend));
+        backend.setFileName("My Video");
+        backend.download();
+        QTRY_COMPARE(backend.status(), Backend::Done);
+        const QString saved = backend.outputPath();
+
+        QSignalSpy spy(&backend, &Backend::finished);
+        backend.download(); // Enter after Done must not re-run
+        QTest::qWait(100);
+        QCOMPARE(backend.status(), Backend::Done);
+        QCOMPARE(backend.outputPath(), saved);
+        QCOMPARE(spy.count(), 0);
+    }
+
+    void downloadRejectsANameWithASeparator()
+    {
+        QTemporaryDir dir;
+        const QString out = dir.path() + "/out";
+        Backend backend(fakeDownloader(dir, "touch '" + dir.path().toUtf8() + "/ran'\n"), "/bin/true",
+                        out, dir.path() + "/cache");
+        QVERIFY(resolveReady(backend));
+        backend.setFileName("AC/DC");
+        backend.download();
+        QCOMPARE(backend.status(), Backend::Error);
+        QVERIFY(backend.errorMessage().contains("separator"));
+        QVERIFY(!QFile::exists(dir.path() + "/ran"));
+        QVERIFY(!QDir(out).exists());
+        QVERIFY(!QDir(dir.path() + "/cache").exists());
+    }
+
+    void downloadRejectsAParentPathName()
+    {
+        QTemporaryDir dir;
+        Backend backend(fakeDownloader(dir), "/bin/true", dir.path() + "/out", dir.path() + "/cache");
+        QVERIFY(resolveReady(backend));
+        backend.setFileName("../escaped");
+        backend.download();
+        QCOMPARE(backend.status(), Backend::Error);
+        QVERIFY(backend.errorMessage().contains("separator"));
+        QVERIFY(!QFile::exists(dir.path() + "/escaped.mp4"));
+    }
+
+    void downloadRejectsAnOverlongName()
+    {
+        QTemporaryDir dir;
+        Backend backend(fakeDownloader(dir), "/bin/true", dir.path() + "/out", dir.path() + "/cache");
+        QVERIFY(resolveReady(backend));
+        backend.setFileName(QString(181, 'a'));
+        backend.download();
+        QCOMPARE(backend.status(), Backend::Error);
+        QVERIFY(backend.errorMessage().contains("180"));
+    }
+
+    void downloadRejectsAControlCharacterName()
+    {
+        QTemporaryDir dir;
+        Backend backend(fakeDownloader(dir), "/bin/true", dir.path() + "/out", dir.path() + "/cache");
+        QVERIFY(resolveReady(backend));
+        backend.setFileName("bad\nname");
+        backend.download();
+        QCOMPARE(backend.status(), Backend::Error);
+        QVERIFY(backend.errorMessage().contains("control"));
+    }
+
+    void downloadPercentNameWritesTheLiteralFile()
+    {
+        QTemporaryDir dir;
+        const QString out = dir.path() + "/out";
+        Backend backend(fakeDownloader(dir), "/bin/true", out, dir.path() + "/cache");
+        QVERIFY(resolveReady(backend));
+        backend.setFileName("100%");
+        backend.download();
+        QTRY_COMPARE(backend.status(), Backend::Done);
+        QCOMPARE(backend.outputPath(), out + "/100%.mp4");
+        QCOMPARE(readFile(out + "/100%.mp4"), QByteArray("video-bytes"));
     }
 
     void findDownloadedFileSkipsPartials()
@@ -280,14 +396,57 @@ private slots:
 
     void parseProgressLineReadsTheTemplate()
     {
-        const auto progress = Backend::parseProgressLine("download:500/1000/2048/12");
+        const auto progress = Backend::parseProgressLine("grabba:500/1000/2048/12");
         QVERIFY(progress.valid);
         QCOMPARE(progress.downloaded, 500LL);
         QCOMPARE(progress.total, 1000LL);
         QCOMPARE(progress.speed, 2048.0);
         QCOMPARE(progress.eta, 12);
-        QVERIFY(!Backend::parseProgressLine("download:NA/NA/NA/NA").valid);
+        QVERIFY(!Backend::parseProgressLine("grabba:500/NA/NA/NA").valid);
+        QVERIFY(!Backend::parseProgressLine("download:500/1000/2048/12").valid);
         QVERIFY(!Backend::parseProgressLine("[download] Destination: a.mp4").valid);
+    }
+
+    void progressAndSpeedFollowTheRealTemplateShape()
+    {
+        QTemporaryDir dir;
+        const QString out = dir.path() + "/out";
+        QVERIFY(QDir().mkpath(out));
+        Backend backend(fakeYtdlp(dir,
+                                   "case \"$*\" in *--print*) echo 'My Video'; exit 0;; esac\n"
+                                   "echo 'grabba:500/1000/2048/12'\n"
+                                   "sleep 5\n"),
+                        "/bin/true", out, dir.path() + "/cache");
+        QVERIFY(resolveReady(backend));
+        backend.setFileName("My Video");
+        backend.download();
+        QTRY_COMPARE(backend.status(), Backend::Downloading);
+        QTRY_COMPARE(backend.progress(), 0.5);
+        QCOMPARE(backend.speed(), QString("2.0 KiB/s"));
+        QCOMPARE(backend.eta(), QString("0:12"));
+        backend.cancel();
+        QCOMPARE(backend.status(), Backend::Ready);
+    }
+
+    void progressStaysIndeterminateWhenTheTotalIsUnknown()
+    {
+        QTemporaryDir dir;
+        const QString out = dir.path() + "/out";
+        QVERIFY(QDir().mkpath(out));
+        Backend backend(fakeYtdlp(dir,
+                                   "case \"$*\" in *--print*) echo 'My Video'; exit 0;; esac\n"
+                                   "echo 'grabba:500/NA/NA/NA'\n"
+                                   "sleep 5\n"),
+                        "/bin/true", out, dir.path() + "/cache");
+        QVERIFY(resolveReady(backend));
+        backend.setFileName("My Video");
+        backend.download();
+        QTRY_COMPARE(backend.status(), Backend::Downloading);
+        QTest::qWait(300);
+        QCOMPARE(backend.progress(), 0.0);
+        QCOMPARE(backend.speed(), QString());
+        QCOMPARE(backend.eta(), QString());
+        backend.cancel();
     }
 
     void progressAndStagesFollowTheFake()
@@ -296,16 +455,17 @@ private slots:
         const QString out = dir.path() + "/out";
         QVERIFY(QDir().mkpath(out));
         const QByteArray body =
+            "case \"$*\" in *--print*) echo 'My Video'; exit 0;; esac\n"
             "out=''\nprev=''\nfor a in \"$@\"; do [ \"$prev\" = '-o' ] && out=\"$a\"; prev=\"$a\"; done\n"
             "out=$(printf '%s' \"$out\" | sed 's/%(ext)s/mp4/')\n"
             "echo '[download] Destination: video.f137.mp4'\n"
-            "echo 'download:50/100/1000/10'\n"
+            "echo 'grabba:50/100/1000/10'\n"
             "echo '[download] Destination: audio.f140.m4a'\n"
-            "echo 'download:50/50/1000/0'\n"
+            "echo 'grabba:50/50/1000/0'\n"
             "echo '[Merger] Merging formats into \"final.mp4\"'\n"
             "printf 'video-bytes' > \"$out\"\n";
         Backend backend(fakeYtdlp(dir, body), "/bin/true", out, dir.path() + "/cache");
-        backend.setUrl("https://youtu.be/abc");
+        QVERIFY(resolveReady(backend));
         backend.setFileName("My Video");
         QSignalSpy spy(&backend, &Backend::progressChanged);
         backend.download();
@@ -315,14 +475,36 @@ private slots:
         QTRY_COMPARE(backend.status(), Backend::Done);
     }
 
+    void aLongMergeIsNotTreatedAsAStall()
+    {
+        QTemporaryDir dir;
+        const QString out = dir.path() + "/out";
+        QVERIFY(QDir().mkpath(out));
+        const QByteArray body =
+            "case \"$*\" in *--print*) echo 'My Video'; exit 0;; esac\n"
+            "out=''\nprev=''\nfor a in \"$@\"; do [ \"$prev\" = '-o' ] && out=\"$a\"; prev=\"$a\"; done\n"
+            "out=$(printf '%s' \"$out\" | sed 's/%(ext)s/mp4/')\n"
+            "echo '[Merger] Merging formats into \"final.mp4\"'\n"
+            "sleep 0.5\n"
+            "printf 'video-bytes' > \"$out\"\n";
+        // 100 ms would kill this merge if it reused the network timeout.
+        Backend backend(fakeYtdlp(dir, body), "/bin/true", out, dir.path() + "/cache", 20000, 100);
+        QVERIFY(resolveReady(backend));
+        backend.setFileName("My Video");
+        backend.download();
+        QTRY_COMPARE_WITH_TIMEOUT(backend.status(), Backend::Done, 5000);
+    }
+
     void cancelStopsTheDownloadAndCleansUp()
     {
         QTemporaryDir dir;
         const QString out = dir.path() + "/out";
         QVERIFY(QDir().mkpath(out));
-        Backend backend(fakeYtdlp(dir, "echo 'download:1/10/1/9'\nsleep 5\n"), "/bin/true", out,
-                        dir.path() + "/cache");
-        backend.setUrl("https://youtu.be/abc");
+        Backend backend(fakeYtdlp(dir,
+                                   "case \"$*\" in *--print*) echo 'My Video'; exit 0;; esac\n"
+                                   "echo 'grabba:1/10/1/9'\nsleep 5\n"),
+                        "/bin/true", out, dir.path() + "/cache");
+        QVERIFY(resolveReady(backend));
         backend.setFileName("My Video");
         backend.download();
         QTRY_COMPARE(backend.status(), Backend::Downloading);
@@ -332,14 +514,54 @@ private slots:
         QVERIFY(QDir(out).isEmpty());
     }
 
+    void cancelDuringResolveEndsEmptyWithNoLateCallback()
+    {
+        QTemporaryDir dir;
+        Backend backend(fakeYtdlp(dir, "sleep 5\necho 'Late Title'\n"), "/bin/true",
+                        dir.path() + "/out", dir.path() + "/cache");
+        backend.setUrl("https://youtu.be/abc");
+        QSignalSpy spy(&backend, &Backend::resolved);
+        backend.resolve();
+        QTRY_COMPARE(backend.status(), Backend::Resolving);
+        backend.cancel();
+        QCOMPARE(backend.status(), Backend::Empty);
+        QCOMPARE(spy.count(), 1);
+        QCOMPARE(spy.first().first().toBool(), false);
+        QVERIFY(backend.errorMessage().isEmpty());
+
+        QTest::qWait(300); // the killed process must not report a title later
+        QCOMPARE(backend.status(), Backend::Empty);
+        QCOMPARE(backend.title(), QString());
+        QCOMPARE(spy.count(), 1);
+    }
+
+    void newUrlDuringResolveStartsANewResolve()
+    {
+        QTemporaryDir dir;
+        const QByteArray body = "case \"$*\" in *first*) sleep 5;; *) echo 'Second Title';; esac\n";
+        Backend backend(fakeYtdlp(dir, body), "/bin/true", dir.path() + "/out",
+                        dir.path() + "/cache");
+        backend.setUrl("https://youtu.be/first");
+        backend.resolve();
+        QTRY_COMPARE(backend.status(), Backend::Resolving);
+
+        backend.setUrl("https://youtu.be/second"); // must not be ignored
+        QCOMPARE(backend.status(), Backend::Empty);
+        backend.resolve();
+        QTRY_COMPARE(backend.status(), Backend::Ready);
+        QCOMPARE(backend.title(), QString("Second Title"));
+    }
+
     void aSilentDownloadIsKilled()
     {
         QTemporaryDir dir;
         const QString out = dir.path() + "/out";
         QVERIFY(QDir().mkpath(out));
-        Backend backend(fakeYtdlp(dir, "echo 'download:1/10/1/9'\nsleep 5\n"), "/bin/true", out,
-                        dir.path() + "/cache", 20000, 100);
-        backend.setUrl("https://youtu.be/abc");
+        Backend backend(fakeYtdlp(dir,
+                                   "case \"$*\" in *--print*) echo 'My Video'; exit 0;; esac\n"
+                                   "echo 'grabba:1/10/1/9'\nsleep 5\n"),
+                        "/bin/true", out, dir.path() + "/cache", 20000, 100);
+        QVERIFY(resolveReady(backend));
         backend.setFileName("My Video");
         backend.download();
         QTRY_COMPARE(backend.status(), Backend::Error);
@@ -424,6 +646,7 @@ private slots:
         QProcess process;
         QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
         env.insert("GRABBA_YTDLP", ytdlp);
+        env.insert("GRABBA_FFMPEG", "/bin/true");
         env.insert("GRABBA_DESTINATION", out);
         env.insert("GRABBA_CACHE", dir.path() + "/cache");
         process.setProcessEnvironment(env);
@@ -436,6 +659,25 @@ private slots:
         QCOMPARE(object.value("title").toString(), QString("Cli Video"));
         QCOMPARE(object.value("name").toString(), QString("Cli Name"));
         QVERIFY(QFile::exists(out + "/Cli Name.mp4"));
+    }
+
+    void cliRejectsAPathAsTheName()
+    {
+        QTemporaryDir dir;
+        const QString out = dir.path() + "/out";
+        QProcess process;
+        QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+        env.insert("GRABBA_YTDLP", fakeDownloaderWithTitle(dir));
+        env.insert("GRABBA_FFMPEG", "/bin/true");
+        env.insert("GRABBA_DESTINATION", out);
+        env.insert("GRABBA_CACHE", dir.path() + "/cache");
+        process.setProcessEnvironment(env);
+        process.start(QCoreApplication::applicationDirPath() + "/../grabba",
+                      {"https://youtu.be/abc", "--name", "AC/DC", "--json"});
+        QVERIFY(process.waitForFinished(10000));
+        QCOMPARE(process.exitCode(), 1);
+        QVERIFY(process.readAllStandardError().contains("separator"));
+        QVERIFY(!QDir(out).exists());
     }
 
     void cliFailsOnABadLink()
@@ -470,6 +712,18 @@ private slots:
     }
 
 private:
+    static bool waitForStatus(Backend &backend, Backend::Status status, int timeout = 5000)
+    {
+        return QTest::qWaitFor([&backend, status] { return backend.status() == status; }, timeout);
+    }
+
+    static bool resolveReady(Backend &backend, const QString &url = QStringLiteral("https://youtu.be/abc"))
+    {
+        backend.setUrl(url);
+        backend.resolve();
+        return waitForStatus(backend, Backend::Ready);
+    }
+
     static QString fakeYtdlp(const QTemporaryDir &dir, const QByteArray &body)
     {
         const QString path = dir.filePath("yt-dlp");
@@ -480,10 +734,11 @@ private:
     static QString fakeDownloader(const QTemporaryDir &dir, const QByteArray &extra = {})
     {
         const QByteArray body =
+            "case \"$*\" in *--print*) echo 'My Video'; exit 0;; esac\n"
             "out=''\nprev=''\nfor a in \"$@\"; do [ \"$prev\" = '-o' ] && out=\"$a\"; prev=\"$a\"; done\n"
-            "out=$(printf '%s' \"$out\" | sed 's/%(ext)s/mp4/')\n"
+            "out=$(printf '%s' \"$out\" | sed 's/%(ext)s/mp4/; s/%%/%/g')\n"
             "printf 'video-bytes' > \"$out\"\n"
-            "echo 'download:11/11/0/0'\n" + extra;
+            "echo 'grabba:11/11/0/0'\n" + extra;
         return fakeYtdlp(dir, body);
     }
 
@@ -492,9 +747,9 @@ private:
         return fakeYtdlp(dir,
             "case \"$*\" in *--print*) echo 'Cli Video'; exit 0;; esac\n"
             "out=''\nprev=''\nfor a in \"$@\"; do [ \"$prev\" = '-o' ] && out=\"$a\"; prev=\"$a\"; done\n"
-            "out=$(printf '%s' \"$out\" | sed 's/%(ext)s/mp4/')\n"
+            "out=$(printf '%s' \"$out\" | sed 's/%(ext)s/mp4/; s/%%/%/g')\n"
             "printf 'video-bytes' > \"$out\"\n"
-            "echo 'download:11/11/0/0'\n");
+            "echo 'grabba:11/11/0/0'\n");
     }
 
     static QByteArray readFile(const QString &path)

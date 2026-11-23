@@ -18,6 +18,6 @@ grabba <url> --name "Desired name" --json
 - `--json` prints one line: `{"path":"...","title":"...","name":"..."}`.
 - Use the returned `path`: that is the finished file, ready to open or move elsewhere.
 - Grabba never overwrites an existing file. If the name is taken, the command exits 1 and
-  explains why on stderr. Errors always go to stderr with exit code 1.
+  explains why on stderr. Download failures exit 1; usage errors exit 2. Errors go to stderr.
 - Without `--json`, only the final path is printed to stdout.
 - `grabba --help` lists every option; `grabba --version` prints the version.

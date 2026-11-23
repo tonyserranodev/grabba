@@ -9,10 +9,10 @@ mkdir -p "$ROOT/build/grabba_tests"
 cd "$ROOT/build/grabba_tests"
 qmake6 "$ROOT/tests/grabba_tests.pro"
 make -j"$(nproc)"
-QT_QPA_PLATFORM=offscreen ./grabba_tests
+QT_QPA_PLATFORMTHEME= QT_QPA_PLATFORM=offscreen ./grabba_tests
 
 mkdir -p "$ROOT/build/ui_tests"
 cd "$ROOT/build/ui_tests"
 qmake6 "$ROOT/tests/ui_tests.pro"
 make -j"$(nproc)"
-QT_QPA_PLATFORM=offscreen ./ui_tests
+QT_QPA_PLATFORMTHEME= QT_QPA_PLATFORM=offscreen ./ui_tests

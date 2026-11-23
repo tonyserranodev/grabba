@@ -1,5 +1,6 @@
 #include "backend.h"
 
+#include <QCoreApplication>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFile>
@@ -14,6 +15,9 @@
 
 namespace {
 constexpr int kMaxNameBytes = 180;
+// ffmpeg merging two streams can stay silent for minutes; it is not a network
+// stall, so give that phase its own, much longer, watchdog.
+constexpr int kMergeTimeoutMs = 10 * 60 * 1000;
 
 bool isForbiddenNameChar(QChar ch)
 {
@@ -76,7 +80,7 @@ QString firstErrorLine(const QByteArray &output)
         if (line.startsWith(QStringLiteral("ERROR:"), Qt::CaseInsensitive))
             return line;
     }
-    return last.isEmpty() ? QStringLiteral("yt-dlp failed.") : last;
+    return last.isEmpty() ? QCoreApplication::translate("Backend", "yt-dlp failed.") : last;
 }
 } // namespace
 
@@ -162,12 +166,20 @@ QStringList Backend::resolveArguments(const QString &url)
 
 QStringList Backend::downloadArguments(const QString &url, const QString &name, const QString &cacheDir)
 {
+    // The name is a base name, but yt-dlp still expands its output template.
+    // Doubling '%' keeps a literal percent sign (or a title that looks like a
+    // placeholder) from being interpreted.
+    QString escaped = name;
+    escaped.replace(QLatin1Char('%'), QStringLiteral("%%"));
+
     return {QStringLiteral("--newline"), QStringLiteral("--no-playlist"),
             QStringLiteral("--no-warnings"), QStringLiteral("-f"),
             QStringLiteral("bestvideo*+bestaudio/best"), QStringLiteral("--progress-template"),
-            QStringLiteral("download:%(progress.downloaded_bytes)s/%(progress.total_bytes_estimate)s/"
-                           "%(progress.speed)s/%(progress.eta)s"),
-            QStringLiteral("-o"), cacheDir + QLatin1Char('/') + name + QStringLiteral(".%(ext)s"),
+            // "download:" selects the type; "grabba:" is the sentinel the
+            // parser looks for, because yt-dlp strips the type selector.
+            QStringLiteral("download:grabba:%(progress.downloaded_bytes)s/"
+                           "%(progress.total_bytes_estimate)s/%(progress.speed)s/%(progress.eta)s"),
+            QStringLiteral("-o"), cacheDir + QLatin1Char('/') + escaped + QStringLiteral(".%(ext)s"),
             QStringLiteral("--"), url};
 }
 
@@ -241,8 +253,10 @@ void Backend::fail(const QString &message)
 
 void Backend::setUrl(const QString &url)
 {
-    if (busy())
+    if (m_status == Downloading)
         return;
+    if (m_status == Resolving)
+        cancel(); // a new link replaces the resolve that is still in flight
     ++m_generation; // any in-flight process now belongs to the previous URL
     m_url = normalizeUrl(url);
     m_title.clear();
@@ -270,7 +284,7 @@ void Backend::resolve()
         return;
     if (m_url.isEmpty() || (!m_url.startsWith(QStringLiteral("http://"), Qt::CaseInsensitive) &&
                             !m_url.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive))) {
-        fail(QStringLiteral("That doesn't look like a link."));
+        fail(tr("That doesn't look like a link."));
         return;
     }
 
@@ -299,7 +313,7 @@ QString Backend::parseTitle(const QByteArray &output)
 Backend::Progress Backend::parseProgressLine(const QString &line)
 {
     Progress result;
-    const QString prefix = QStringLiteral("download:");
+    const QString prefix = QStringLiteral("grabba:");
     const QString text = line.trimmed();
     if (!text.startsWith(prefix))
         return result;
@@ -376,7 +390,7 @@ void Backend::onResolveFinished(int exitCode, QProcess::ExitStatus exitStatus)
 
     const QString title = parseTitle(output);
     if (title.isEmpty()) {
-        fail(QStringLiteral("yt-dlp did not return a title."));
+        fail(tr("yt-dlp did not return a title."));
         return;
     }
 
@@ -395,7 +409,7 @@ void Backend::onProcessError(QProcess::ProcessError error)
     if (m_status != Resolving || m_processGeneration != m_generation || error != QProcess::FailedToStart)
         return;
     m_resolveTimeout.stop();
-    fail(QStringLiteral("yt-dlp could not be started."));
+    fail(tr("yt-dlp could not be started."));
 }
 
 void Backend::onResolveTimeout()
@@ -411,7 +425,7 @@ void Backend::onResolveTimeout()
         m_process.kill();
         m_process.waitForFinished(1000);
     }
-    fail(QStringLiteral("The link took too long to answer."));
+    fail(tr("The link took too long to answer."));
 }
 
 void Backend::resetProgress()
@@ -448,6 +462,21 @@ void Backend::finishWithError(const QString &message)
 
 void Backend::cancel()
 {
+    if (m_status == Resolving) {
+        m_resolveTimeout.stop();
+        ++m_generation; // discard the finished() delivered by the kill below
+        if (m_process.state() != QProcess::NotRunning) {
+            m_process.kill();
+            m_process.waitForFinished(1000);
+        }
+        resetProgress();
+        emit progressChanged();
+        m_errorMessage.clear();
+        emit errorMessageChanged();
+        setStatus(Empty);
+        emit resolved(false);
+        return;
+    }
     if (m_status != Downloading)
         return;
 
@@ -505,6 +534,8 @@ void Backend::handleDownloadOutput(const QString &line)
         m_stage = m_streams <= 1 ? QStringLiteral("video") : QStringLiteral("audio");
         if (m_streams > 1)
             m_progress = 0.0; // each new stream starts its own bar
+        m_stallTimeout.setInterval(m_stallTimeoutMs);
+        m_stallTimeout.start();
         emit progressChanged();
         return;
     }
@@ -512,6 +543,10 @@ void Backend::handleDownloadOutput(const QString &line)
     if (line.contains(QStringLiteral("[Merger]"))) {
         m_stage = QStringLiteral("merging");
         m_progress = 1.0;
+        // Merging is local work and can be silent for minutes, so restart the
+        // watchdog with the longer merge timeout instead of the network one.
+        m_stallTimeout.setInterval(kMergeTimeoutMs);
+        m_stallTimeout.start();
         emit progressChanged();
     }
 }
@@ -520,34 +555,61 @@ void Backend::onStallTimeout()
 {
     if (m_status != Downloading || m_processGeneration != m_generation)
         return;
-    finishWithError(QStringLiteral("The download stalled."));
+    finishWithError(tr("The download stalled."));
 }
 
 void Backend::download()
 {
-    if (busy())
+    // Ready is the only state a download may start from: Done and Error must
+    // not re-run, and a re-run after Done would only say "already exists".
+    if (m_status != Ready)
         return;
     if (m_url.isEmpty()) {
-        finishWithError(QStringLiteral("Paste a link first."));
+        finishWithError(tr("Paste a link first."));
         return;
     }
-    if (m_fileName.isEmpty()) {
-        finishWithError(QStringLiteral("Give the file a name first."));
+    if (m_fileName.trimmed().isEmpty()) {
+        finishWithError(tr("Give the file a name first."));
+        return;
+    }
+    // The name is a base name, never a path. Reject instead of silently
+    // rewriting, so the person knows why their name was not used.
+    if (m_fileName.contains(QLatin1Char('/')) || m_fileName.contains(QLatin1Char('\\'))) {
+        finishWithError(tr("The file name cannot contain a path separator."));
+        return;
+    }
+    bool hasControl = false;
+    for (QChar ch : m_fileName) {
+        if (ch.category() == QChar::Other_Control) {
+            hasControl = true;
+            break;
+        }
+    }
+    if (hasControl) {
+        finishWithError(tr("The file name cannot contain control characters."));
+        return;
+    }
+    if (m_fileName.toUtf8().size() > kMaxNameBytes) {
+        finishWithError(tr("The file name must be %1 bytes or fewer.").arg(kMaxNameBytes));
         return;
     }
     if (!QFileInfo(m_ffmpeg).isExecutable()) {
-        finishWithError(QStringLiteral("ffmpeg is required to merge the video and audio."));
+        finishWithError(tr("ffmpeg is required to merge the video and audio."));
+        return;
+    }
+    if (!QDir().mkpath(m_destination)) {
+        finishWithError(tr("The destination folder could not be created: %1").arg(m_destination));
         return;
     }
     if (targetExists(m_destination, m_fileName)) {
-        finishWithError(QString("A file named \"%1\" already exists in ~/Samples.").arg(m_fileName));
+        finishWithError(tr("A file named \"%1\" already exists in %2.").arg(m_fileName, m_destination));
         return;
     }
 
     const QString cacheDir = m_cacheRoot + QLatin1Char('/') +
                              QUuid::createUuid().toString(QUuid::WithoutBraces);
     if (!QDir().mkpath(cacheDir)) {
-        finishWithError(QStringLiteral("The download cache could not be created."));
+        finishWithError(tr("The download cache could not be created."));
         return;
     }
     m_cacheDir = cacheDir;
@@ -561,6 +623,7 @@ void Backend::download()
     resetProgress();
     emit progressChanged();
     setStatus(Downloading);
+    m_stallTimeout.setInterval(m_stallTimeoutMs);
     m_downloadProcess.start(m_ytdlp, downloadArguments(m_url, m_fileName, cacheDir));
     if (m_status != Downloading) { // a synchronous FailedToStart already stopped it
         removeCache();
@@ -588,14 +651,14 @@ void Backend::onDownloadFinished(int exitCode, QProcess::ExitStatus exitStatus)
 
     const QString file = findDownloadedFile(m_cacheDir);
     if (file.isEmpty()) {
-        finishWithError(QStringLiteral("yt-dlp finished but produced no file."));
+        finishWithError(tr("yt-dlp finished but produced no file."));
         return;
     }
 
     QString error;
     const QString target = m_destination + QLatin1Char('/') + QFileInfo(file).fileName();
     if (!moveWithoutReplacing(file, target, &error)) {
-        finishWithError(error.isEmpty() ? QStringLiteral("Could not save the file.") : error);
+        finishWithError(error.isEmpty() ? tr("Could not save the file.") : error);
         return;
     }
 
@@ -611,7 +674,7 @@ void Backend::onDownloadProcessError(QProcess::ProcessError error)
     if (m_status != Downloading || m_processGeneration != m_generation ||
         error != QProcess::FailedToStart)
         return;
-    finishWithError(QStringLiteral("yt-dlp could not be started."));
+    finishWithError(tr("yt-dlp could not be started."));
 }
 
 QString Backend::findDownloadedFile(const QString &directory)
@@ -649,7 +712,7 @@ bool Backend::moveWithoutReplacing(const QString &source, const QString &target,
 #endif
     if (QFileInfo::exists(target)) {
         if (error)
-            *error = QStringLiteral("the name is already taken");
+            *error = QCoreApplication::translate("Backend", "the name is already taken");
         return false;
     }
 
@@ -658,12 +721,12 @@ bool Backend::moveWithoutReplacing(const QString &source, const QString &target,
     QFile output(target);
     if (!input.open(QIODevice::ReadOnly)) {
         if (error)
-            *error = QStringLiteral("could not read the downloaded file.");
+            *error = QCoreApplication::translate("Backend", "could not read the downloaded file.");
         return false;
     }
     if (!output.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
         if (error)
-            *error = QStringLiteral("could not create the destination file.");
+            *error = QCoreApplication::translate("Backend", "could not create the destination file.");
         return false;
     }
 
@@ -679,19 +742,19 @@ bool Backend::moveWithoutReplacing(const QString &source, const QString &target,
     while (true) {
         const qint64 read = input.read(buffer.data(), buffer.size());
         if (read < 0)
-            return copyFailed(QStringLiteral("could not read the downloaded file."));
+            return copyFailed(QCoreApplication::translate("Backend", "could not read the downloaded file."));
         if (read == 0)
             break;
         qint64 written = 0;
         while (written < read) {
             const qint64 n = output.write(buffer.constData() + written, read - written);
             if (n <= 0)
-                return copyFailed(QStringLiteral("could not write the destination file."));
+                return copyFailed(QCoreApplication::translate("Backend", "could not write the destination file."));
             written += n;
         }
     }
     if (!output.flush() || output.error() != QFileDevice::NoError)
-        return copyFailed(QStringLiteral("could not write the destination file."));
+        return copyFailed(QCoreApplication::translate("Backend", "could not write the destination file."));
 
     output.close();
     input.close();

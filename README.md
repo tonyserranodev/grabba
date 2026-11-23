@@ -2,7 +2,7 @@
 
 # Grabba
 
-Grabba downloads a YouTube link at the best available quality into `~/Samples`. Paste a link, give the file a name, and download — or do the whole thing from the command line. It follows the Omarchy theme and speaks your language.
+Grabba downloads a YouTube link at the best available quality into `~/Samples`. Paste a link, give the file a name, and download — or do the whole thing from the command line. It follows the Omarchy theme, and its interface follows the Omarchy language where a translation exists, falling back to English.
 
 Quality means the best separate video and audio streams, merged with `ffmpeg` **without re-encoding**, so you keep the original quality.
 
@@ -21,7 +21,7 @@ Quality means the best separate video and audio streams, merged with `ffmpeg` **
 
 Downloads land in `~/Samples`. Grabba never overwrites an existing file: if a file with the same name is already there, it stops with a message instead of replacing it. Set `GRABBA_DESTINATION` to use a different folder.
 
-A download is cancelled if it stalls — no progress for 120 seconds — so a hung transfer does not sit around forever. Only one download runs at a time per window.
+A download is cancelled if it stalls — no progress for 120 seconds — so a hung transfer does not sit around forever. The final merge step is local work that can be silent, so it is allowed up to 10 minutes. Only one download runs at a time per window.
 
 ## Command line
 

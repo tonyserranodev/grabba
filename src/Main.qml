@@ -21,6 +21,15 @@ ApplicationWindow {
 
     property bool helpVisible: false
 
+    // Closing the window is quitting, so it asks the same question as Q and
+    // keeps the window open until the person decides.
+    onClosing: function(close) {
+        if (backend.busy) {
+            close.accepted = false
+            quitDialog.open()
+        }
+    }
+
     // Right-to-left languages mirror the window; the Translator sets the
     // application's layout direction.
     Item {
@@ -46,14 +55,22 @@ ApplicationWindow {
                     id: urlField
                     objectName: "urlField"
                     Layout.fillWidth: true
-                    enabled: !backend.busy
+                    enabled: backend.status !== Backend.Downloading
                     onTextEdited: {
                         backend.url = text
-                        resolveTimer.restart()
+                        // Only a complete http(s) prefix is worth resolving;
+                        // typing the rest must not lock the field mid-word.
+                        if (text.startsWith("http://") || text.startsWith("https://"))
+                            resolveTimer.restart()
+                        else
+                            resolveTimer.stop()
                     }
                     onAccepted: {
                         resolveTimer.stop()
-                        backend.resolve()
+                        if (backend.status === Backend.Ready)
+                            backend.download()
+                        else
+                            backend.resolve()
                     }
                     Component.onCompleted: forceActiveFocus()
                 }
@@ -84,7 +101,7 @@ ApplicationWindow {
                 id: nameField
                 objectName: "nameField"
                 Layout.fillWidth: true
-                enabled: backend.title.length > 0 && !backend.busy
+                enabled: backend.title.length > 0 && backend.status !== Backend.Downloading
                 onTextEdited: backend.fileName = text
                 onAccepted: {
                     resolveTimer.stop()
@@ -292,7 +309,7 @@ ApplicationWindow {
             Button {
                 id: keepDownloadingButton
                 objectName: "keepDownloadingButton"
-                text: qsTr("Cancel")
+                text: qsTr("Keep downloading")
                 flat: true
                 onClicked: quitDialog.close()
             }
@@ -365,13 +382,17 @@ ApplicationWindow {
 
     function statusLine() {
         var parts = []
-        if (backend.stage.length > 0)
-            parts.push(qsTr("Stage: %1").arg(backend.stage))
+        if (backend.stage === "video")
+            parts.push(qsTr("Downloading video"))
+        else if (backend.stage === "audio")
+            parts.push(qsTr("Downloading audio"))
+        else if (backend.stage === "merging")
+            parts.push(qsTr("Merging audio and video"))
         if (backend.speed.length > 0)
             parts.push(qsTr("Speed: %1").arg(backend.speed))
         if (backend.eta.length > 0)
             parts.push(qsTr("ETA: %1").arg(backend.eta))
-        return parts.join(qsTr("  ·  "))
+        return parts.join(qsTr(" · "))
     }
 
     Shortcut {

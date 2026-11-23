@@ -38,6 +38,7 @@ class UiTests : public QObject {
     struct Fixture {
         QTemporaryDir dir;
         QString marker = dir.filePath("marker");
+        QString pidFile = dir.filePath("pid");
         QString destination;
         QString screenshot = QCoreApplication::applicationDirPath() + "/../screenshot.png";
         QString titleAnswer;
@@ -96,11 +97,11 @@ class UiTests : public QObject {
                                      "case \"$*\" in *--print*) %1; exit 0;; esac\n"
                                      "prev=''\n"
                                      "for a in \"$@\"; do\n"
-                                     "  if [ \"$prev\" = '-o' ]; then touch '%2'; fi\n"
+                                     "  if [ \"$prev\" = '-o' ]; then touch '%2'; echo $$ > '%3'; fi\n"
                                      "  prev=\"$a\"\n"
                                      "done\n"
                                      "sleep 5\n")
-                                     .arg(titleAnswer, marker);
+                                     .arg(titleAnswer, marker, pidFile);
             const QString path = dir.filePath("yt-dlp");
             QFile file(path);
             if (file.open(QIODevice::WriteOnly)) {
@@ -168,6 +169,45 @@ private slots:
 
         QTest::keyClick(ui.window, Qt::Key_Enter);
         QTRY_VERIFY(QFile::exists(ui.marker));
+    }
+
+    void enterInUrlFieldDownloadsWhenReady()
+    {
+        Fixture ui;
+        QVERIFY(ui.window);
+        ui.resolveReady();
+
+        QObject *urlField = ui.find("urlField");
+        QVERIFY(urlField);
+        QVERIFY(urlField->setProperty("focus", true));
+        QTRY_VERIFY(urlField->property("activeFocus").toBool());
+
+        QTest::keyClick(ui.window, Qt::Key_Enter);
+        QTRY_VERIFY(QFile::exists(ui.marker));
+        QCOMPARE(ui.backend.status(), Backend::Downloading);
+    }
+
+    void urlFieldStaysEditableWhileResolving()
+    {
+        Fixture ui(QStringLiteral(
+            "case \"$*\" in *first*) sleep 0.6; echo First;; *) echo Second;; esac"));
+        QVERIFY(ui.window);
+
+        QObject *urlField = ui.find("urlField");
+        QVERIFY(urlField);
+        QTRY_VERIFY(urlField->property("activeFocus").toBool());
+
+        type(ui.window, QStringLiteral("https://youtu.be/first"));
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend.status(), Backend::Resolving, 4000);
+        QVERIFY(urlField->property("enabled").toBool());
+
+        // A new link typed during the resolve replaces it instead of being
+        // swallowed by a locked field.
+        QVERIFY(invoke(urlField, "selectAll"));
+        type(ui.window, QStringLiteral("https://youtu.be/second"));
+        QTRY_COMPARE_WITH_TIMEOUT(ui.backend.status(), Backend::Ready, 6000);
+        QCOMPARE(ui.backend.title(), QStringLiteral("Second"));
+        QCOMPARE(ui.backend.url(), QStringLiteral("https://youtu.be/second"));
     }
 
     void helpOverlayToggles()
@@ -316,6 +356,34 @@ private slots:
 
         QTest::keyClick(ui.window, Qt::Key_Q);
         QTRY_VERIFY(dialog->property("opened").toBool());
+    }
+
+    void closingTheWindowAsksBeforeStopping()
+    {
+        Fixture ui;
+        QVERIFY(ui.window);
+        ui.resolveReady();
+        ui.startDownload();
+        QTRY_VERIFY(QFile::exists(ui.pidFile));
+
+        QFile pidFile(ui.pidFile);
+        QVERIFY(pidFile.open(QIODevice::ReadOnly));
+        const int pid = pidFile.readAll().trimmed().toInt();
+        QVERIFY(pid > 0);
+
+        QVERIFY(ui.window->isVisible());
+        ui.window->close();
+        QObject *dialog = ui.find("quitDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QVERIFY(ui.window->isVisible());
+        QCOMPARE(ui.backend.status(), Backend::Downloading);
+
+        // Stopping from the dialog kills the fake before it exits.
+        ui.backend.cancel();
+        QTRY_COMPARE(ui.backend.status(), Backend::Ready);
+        QTRY_VERIFY(!QFile::exists(QStringLiteral("/proc/%1").arg(pid)));
+        QVERIFY(QDir(ui.destination).isEmpty());
     }
 
     void windowRenders()
