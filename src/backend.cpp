@@ -183,11 +183,32 @@ Backend::Backend(const QString &ytdlp, const QString &ffmpeg, const QString &des
 {
     m_resolveTimeout.setSingleShot(true);
     m_resolveTimeout.setInterval(m_resolveTimeoutMs);
+    m_stallTimeout.setSingleShot(true);
+    m_stallTimeout.setInterval(m_stallTimeoutMs);
     connect(&m_process, &QProcess::finished, this, &Backend::onResolveFinished);
     connect(&m_process, &QProcess::errorOccurred, this, &Backend::onProcessError);
     connect(&m_resolveTimeout, &QTimer::timeout, this, &Backend::onResolveTimeout);
     connect(&m_downloadProcess, &QProcess::finished, this, &Backend::onDownloadFinished);
     connect(&m_downloadProcess, &QProcess::errorOccurred, this, &Backend::onDownloadProcessError);
+    connect(&m_downloadProcess, &QProcess::readyReadStandardOutput, this,
+            &Backend::onDownloadReadyRead);
+    connect(&m_stallTimeout, &QTimer::timeout, this, &Backend::onStallTimeout);
+}
+
+Backend::~Backend()
+{
+    ++m_generation; // ignore anything the dying processes emit
+    m_resolveTimeout.stop();
+    m_stallTimeout.stop();
+    if (m_process.state() != QProcess::NotRunning) {
+        m_process.kill();
+        m_process.waitForFinished(1000);
+    }
+    if (m_downloadProcess.state() != QProcess::NotRunning) {
+        m_downloadProcess.kill();
+        m_downloadProcess.waitForFinished(1000);
+    }
+    removeCache();
 }
 
 bool Backend::busy() const
@@ -275,6 +296,71 @@ QString Backend::parseTitle(const QByteArray &output)
     return QString();
 }
 
+Backend::Progress Backend::parseProgressLine(const QString &line)
+{
+    Progress result;
+    const QString prefix = QStringLiteral("download:");
+    const QString text = line.trimmed();
+    if (!text.startsWith(prefix))
+        return result;
+
+    const QStringList fields = text.mid(prefix.size()).split(QLatin1Char('/'));
+    if (fields.size() != 4)
+        return result;
+
+    bool downloadedOk = false;
+    bool totalOk = false;
+    bool speedOk = false;
+    bool etaOk = false;
+    const qint64 downloaded = fields.at(0).toLongLong(&downloadedOk);
+    const qint64 total = fields.at(1).toLongLong(&totalOk);
+    const double speed = fields.at(2).toDouble(&speedOk);
+    const int eta = fields.at(3).toInt(&etaOk);
+    if (!downloadedOk || !totalOk || !speedOk || !etaOk)
+        return result; // yt-dlp writes "NA" for unknown values
+
+    result.valid = true;
+    result.downloaded = downloaded;
+    result.total = total;
+    result.speed = speed;
+    result.eta = eta;
+    return result;
+}
+
+QString Backend::formatSpeed(double bytesPerSecond)
+{
+    if (bytesPerSecond <= 0.0)
+        return QString();
+
+    static const char *units[] = {"B/s", "KiB/s", "MiB/s", "GiB/s"};
+    int unit = 0;
+    double value = bytesPerSecond;
+    while (value >= 1024.0 && unit < 3) {
+        value /= 1024.0;
+        ++unit;
+    }
+    return QString::number(value, 'f', 1) + QLatin1Char(' ') +
+           QString::fromLatin1(units[unit]);
+}
+
+QString Backend::formatEta(int seconds)
+{
+    if (seconds <= 0)
+        return QString();
+
+    const int hours = seconds / 3600;
+    const int minutes = (seconds / 60) % 60;
+    const int secs = seconds % 60;
+    const QChar pad = QLatin1Char('0');
+    if (hours > 0) {
+        return QStringLiteral("%1:%2:%3")
+            .arg(hours)
+            .arg(minutes, 2, 10, pad)
+            .arg(secs, 2, 10, pad);
+    }
+    return QStringLiteral("%1:%2").arg(minutes).arg(secs, 2, 10, pad);
+}
+
 void Backend::onResolveFinished(int exitCode, QProcess::ExitStatus exitStatus)
 {
     if (m_status != Resolving || m_processGeneration != m_generation)
@@ -334,6 +420,7 @@ void Backend::resetProgress()
     m_stage.clear();
     m_speed.clear();
     m_eta.clear();
+    m_streams = 0;
 }
 
 void Backend::removeCache()
@@ -347,6 +434,7 @@ void Backend::removeCache()
 void Backend::finishWithError(const QString &message)
 {
     ++m_generation; // discard callbacks from a process that is winding down
+    m_stallTimeout.stop();
     if (m_downloadProcess.state() != QProcess::NotRunning) {
         m_downloadProcess.kill();
         m_downloadProcess.waitForFinished(1000);
@@ -356,6 +444,83 @@ void Backend::finishWithError(const QString &message)
     emit errorMessageChanged();
     setStatus(Error);
     emit finished(false);
+}
+
+void Backend::cancel()
+{
+    if (m_status != Downloading)
+        return;
+
+    m_stallTimeout.stop();
+    ++m_generation; // discard callbacks from the process we are about to kill
+    if (m_downloadProcess.state() != QProcess::NotRunning) {
+        m_downloadProcess.kill();
+        m_downloadProcess.waitForFinished(1000);
+    }
+    removeCache();
+    resetProgress();
+    emit progressChanged();
+    setStatus(Ready);
+    emit finished(false);
+}
+
+void Backend::onDownloadReadyRead()
+{
+    if (m_status != Downloading || m_processGeneration != m_generation)
+        return;
+    // QProcess keeps partial lines in its own buffer, so readLine() handles
+    // lines split across several readyRead signals. Draining matters: yt-dlp
+    // can otherwise fill the pipe and block forever.
+    drainDownloadOutput();
+}
+
+void Backend::drainDownloadOutput()
+{
+    while (m_downloadProcess.canReadLine()) {
+        const QString line = QString::fromUtf8(m_downloadProcess.readLine()).trimmed();
+        if (!line.isEmpty())
+            handleDownloadOutput(line);
+    }
+}
+
+void Backend::handleDownloadOutput(const QString &line)
+{
+    m_stallTimeout.start(); // any output proves the download is still alive
+
+    const Progress progress = parseProgressLine(line);
+    if (progress.valid) {
+        if (progress.total > 0) {
+            const double fraction = static_cast<double>(progress.downloaded) /
+                                    static_cast<double>(progress.total);
+            m_progress = qBound(0.0, fraction, 1.0);
+        }
+        m_speed = formatSpeed(progress.speed);
+        m_eta = formatEta(progress.eta);
+        emit progressChanged();
+        return;
+    }
+
+    if (line.contains(QStringLiteral("[download] Destination:"))) {
+        ++m_streams;
+        m_stage = m_streams <= 1 ? QStringLiteral("video") : QStringLiteral("audio");
+        if (m_streams > 1)
+            m_progress = 0.0; // each new stream starts its own bar
+        emit progressChanged();
+        return;
+    }
+
+    if (line.contains(QStringLiteral("[Merger]"))) {
+        m_stage = QStringLiteral("merging");
+        m_progress = 1.0;
+        emit progressChanged();
+    }
+}
+
+void Backend::onStallTimeout()
+{
+    if (m_status != Downloading || m_processGeneration != m_generation)
+        return;
+    finishWithError(QStringLiteral("The download stalled."));
 }
 
 void Backend::download()
@@ -394,10 +559,14 @@ void Backend::download()
     emit errorMessageChanged();
     emit outputPathChanged();
     resetProgress();
+    emit progressChanged();
     setStatus(Downloading);
     m_downloadProcess.start(m_ytdlp, downloadArguments(m_url, m_fileName, cacheDir));
-    if (m_status != Downloading) // a synchronous FailedToStart already stopped it
+    if (m_status != Downloading) { // a synchronous FailedToStart already stopped it
         removeCache();
+        return;
+    }
+    m_stallTimeout.start();
 }
 
 void Backend::openDestination()
@@ -410,6 +579,8 @@ void Backend::onDownloadFinished(int exitCode, QProcess::ExitStatus exitStatus)
     if (m_status != Downloading || m_processGeneration != m_generation)
         return;
 
+    drainDownloadOutput(); // pick up a final line without a trailing newline
+    m_stallTimeout.stop();
     if (exitCode != 0 || exitStatus != QProcess::NormalExit) {
         finishWithError(firstErrorLine(m_downloadProcess.readAllStandardError()));
         return;

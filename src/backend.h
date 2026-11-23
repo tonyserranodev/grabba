@@ -16,15 +16,28 @@ class Backend : public QObject {
     Q_PROPERTY(QString outputPath READ outputPath NOTIFY outputPathChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(bool canDownload READ canDownload NOTIFY canDownloadChanged)
+    Q_PROPERTY(double progress READ progress NOTIFY progressChanged)
+    Q_PROPERTY(QString stage READ stage NOTIFY progressChanged)
+    Q_PROPERTY(QString speed READ speed NOTIFY progressChanged)
+    Q_PROPERTY(QString eta READ eta NOTIFY progressChanged)
 
 public:
     enum Status { Empty, Resolving, Ready, Downloading, Done, Error };
     Q_ENUM(Status)
 
+    struct Progress {
+        bool valid = false;
+        qint64 downloaded = 0;
+        qint64 total = 0;
+        double speed = 0.0;
+        int eta = 0;
+    };
+
     explicit Backend(const QString &ytdlp = {}, const QString &ffmpeg = {},
                      const QString &destination = {}, const QString &cacheRoot = {},
                      int resolveTimeoutMs = 20000, int stallTimeoutMs = 120000,
                      QObject *parent = nullptr);
+    ~Backend() override;
 
     QString url() const { return m_url; }
     QString title() const { return m_title; }
@@ -33,6 +46,10 @@ public:
     QString errorMessage() const { return m_errorMessage; }
     QString destination() const { return m_destination; }
     QString outputPath() const { return m_outputPath; }
+    double progress() const { return m_progress; }
+    QString stage() const { return m_stage; }
+    QString speed() const { return m_speed; }
+    QString eta() const { return m_eta; }
 
     bool busy() const;
     bool canDownload() const;
@@ -41,9 +58,13 @@ public:
     void setFileName(const QString &name);
     Q_INVOKABLE void resolve();
     Q_INVOKABLE void download();
+    Q_INVOKABLE void cancel();
     Q_INVOKABLE void openDestination();
 
     static QString parseTitle(const QByteArray &output);
+    static Progress parseProgressLine(const QString &line);
+    static QString formatSpeed(double bytesPerSecond);
+    static QString formatEta(int seconds);
 
     static QString normalizeUrl(const QString &input);
     static QString sanitizeName(const QString &title);
@@ -63,6 +84,7 @@ signals:
     void outputPathChanged();
     void busyChanged();
     void canDownloadChanged();
+    void progressChanged();
     void resolved(bool ok);
     void finished(bool ok);
 
@@ -77,6 +99,10 @@ private:
     void onProcessError(QProcess::ProcessError error);
     void onDownloadProcessError(QProcess::ProcessError error);
     void onResolveTimeout();
+    void onDownloadReadyRead();
+    void drainDownloadOutput();
+    void handleDownloadOutput(const QString &line);
+    void onStallTimeout();
 
     QString m_ytdlp;
     QString m_ffmpeg;
@@ -94,11 +120,12 @@ private:
     Status m_status = Empty;
     bool m_nameEdited = false;
 
-    // Values reset for each download; Task 6 feeds and exposes them.
+    // Values reset for each download and fed by yt-dlp's stdout.
     double m_progress = 0.0;
     QString m_stage;
     QString m_speed;
     QString m_eta;
+    int m_streams = 0;
 
     // Async callbacks are only honoured while they belong to the current
     // resolve/download cycle. setUrl(), resolve() and download() bump the
@@ -110,4 +137,5 @@ private:
     QProcess m_process;
     QProcess m_downloadProcess;
     QTimer m_resolveTimeout;
+    QTimer m_stallTimeout;
 };
