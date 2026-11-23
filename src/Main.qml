@@ -1,14 +1,366 @@
+import Grabba 1.0
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
 
 ApplicationWindow {
+    id: win
+
     width: 720
     height: 520
+    minimumWidth: 560
+    minimumHeight: 420
     visible: true
     title: qsTr("Grabba")
     color: "#0e0e10"
 
     Material.theme: Material.Dark
+    Material.accent: theme.accent
+    Material.roundedScale: Math.min(4, theme.radius)
+
+    property bool helpVisible: false
+
+    // Right-to-left languages mirror the window; the Translator sets the
+    // application's layout direction.
+    Item {
+        anchors.fill: parent
+        LayoutMirroring.enabled: Qt.application.layoutDirection === Qt.RightToLeft
+        LayoutMirroring.childrenInherit: true
+
+        ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: 24
+            spacing: 12
+
+            Label {
+                text: qsTr("YouTube link")
+                font.bold: true
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                TextField {
+                    id: urlField
+                    objectName: "urlField"
+                    Layout.fillWidth: true
+                    text: backend.url
+                    enabled: !backend.busy
+                    onTextEdited: {
+                        backend.url = text
+                        resolveTimer.restart()
+                    }
+                    onAccepted: backend.resolve()
+                    Component.onCompleted: forceActiveFocus()
+                }
+
+                BusyIndicator {
+                    Layout.preferredWidth: 24
+                    Layout.preferredHeight: 24
+                    visible: backend.status === Backend.Resolving
+                    running: visible
+                }
+            }
+
+            Label {
+                text: qsTr("File name")
+                font.bold: true
+                Layout.topMargin: 6
+            }
+
+            TextField {
+                id: nameField
+                objectName: "nameField"
+                Layout.fillWidth: true
+                text: backend.fileName
+                enabled: backend.title.length > 0 && !backend.busy
+                onTextEdited: backend.fileName = text
+                onAccepted: backend.download()
+            }
+
+            Label {
+                text: qsTr("Saving to %1").arg(backend.destination)
+                Layout.fillWidth: true
+                Layout.topMargin: 2
+                wrapMode: Text.Wrap
+                color: "#a0a0a8"
+                font.pixelSize: 13
+            }
+
+            ProgressBar {
+                Layout.fillWidth: true
+                Layout.topMargin: 4
+                visible: backend.status === Backend.Downloading
+                value: backend.progress
+                indeterminate: backend.progress === 0
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                visible: backend.status === Backend.Downloading
+                spacing: 12
+
+                Label {
+                    text: statusLine()
+                    Layout.fillWidth: true
+                    wrapMode: Text.WordWrap
+                    color: "#c8c8d0"
+                    font.pixelSize: 13
+                }
+
+                Label {
+                    text: qsTr("%1%").arg(Math.round(backend.progress * 100))
+                    visible: backend.progress > 0
+                    color: "#c8c8d0"
+                    font.pixelSize: 13
+                }
+            }
+
+            Label {
+                text: backend.errorMessage
+                Layout.fillWidth: true
+                visible: backend.status === Backend.Error
+                wrapMode: Text.Wrap
+                color: "#ffb4ab"
+                font.pixelSize: 13
+            }
+
+            Label {
+                text: qsTr("Saved to %1").arg(backend.outputPath)
+                Layout.fillWidth: true
+                visible: backend.status === Backend.Done
+                wrapMode: Text.Wrap
+                color: "#c8c8d0"
+                font.pixelSize: 13
+            }
+
+            Item {
+                Layout.fillHeight: true
+                Layout.minimumHeight: 4
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 12
+
+                Button {
+                    id: downloadButton
+                    objectName: "downloadButton"
+                    text: qsTr("Download")
+                    enabled: backend.canDownload
+                    highlighted: true
+                    Material.foreground: theme.accentForeground
+                    Material.roundedScale: Math.min(4, theme.radius)
+                    // This Qt build leaves Material's highlighted buttons
+                    // transparent, so paint the accent explicitly.
+                    background: Rectangle {
+                        implicitWidth: 104
+                        implicitHeight: 40
+                        radius: Math.min(4, theme.radius)
+                        color: downloadButton.enabled ? theme.accent : "#2a2a30"
+                    }
+                    contentItem: Label {
+                        text: downloadButton.text
+                        color: downloadButton.enabled ? theme.accentForeground : "#808088"
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    onClicked: backend.download()
+                }
+
+                Button {
+                    id: cancelButton
+                    objectName: "cancelButton"
+                    text: qsTr("Cancel")
+                    visible: backend.busy
+                    onClicked: backend.cancel()
+                }
+
+                Button {
+                    id: openFolderButton
+                    objectName: "openFolderButton"
+                    text: qsTr("Open folder")
+                    visible: backend.status === Backend.Done
+                    onClicked: backend.openDestination()
+                }
+
+                Item {
+                    Layout.fillWidth: true
+                }
+
+                Label {
+                    text: qsTr("Space")
+                    visible: downloadButton.enabled
+                    color: "#808088"
+                    font.pixelSize: 12
+                }
+            }
+        }
+    }
+
+    Pane {
+        id: helpOverlay
+        objectName: "helpOverlay"
+        anchors.centerIn: parent
+        visible: win.helpVisible
+        width: Math.min(360, win.width - 48)
+        Material.elevation: 6
+        background: Rectangle {
+            color: "#1e1e22"
+            border.color: "#3a3a42"
+            radius: Math.min(8, theme.radius)
+        }
+
+        contentItem: ColumnLayout {
+            spacing: 8
+
+            Label {
+                text: qsTr("Keyboard shortcuts")
+                font.bold: true
+                font.pixelSize: 15
+                Layout.bottomMargin: 4
+            }
+
+            GridLayout {
+                columns: 2
+                rowSpacing: 6
+                columnSpacing: 16
+
+                Label { text: qsTr("Space"); font.bold: true }
+                Label { text: qsTr("Download") }
+                Label { text: qsTr("Enter"); font.bold: true }
+                Label { text: qsTr("Resolve or download") }
+                Label { text: qsTr("Esc"); font.bold: true }
+                Label { text: qsTr("Cancel") }
+                Label { text: qsTr("Q"); font.bold: true }
+                Label { text: qsTr("Quit, asking first during a download") }
+                Label { text: qsTr("?"); font.bold: true }
+                Label { text: qsTr("Show or hide this help") }
+                Label { text: qsTr("Ctrl+V"); font.bold: true }
+                Label { text: qsTr("Paste a link") }
+            }
+        }
+    }
+
+    Dialog {
+        id: quitDialog
+        objectName: "quitDialog"
+        title: qsTr("Stop the download?")
+        modal: true
+        standardButtons: Dialog.NoButton
+        width: Math.min(380, win.width - 48)
+
+        footer: RowLayout {
+            spacing: 8
+
+            Item {
+                Layout.fillWidth: true
+            }
+
+            Button {
+                id: keepDownloadingButton
+                objectName: "keepDownloadingButton"
+                text: qsTr("Cancel")
+                flat: true
+                onClicked: quitDialog.close()
+            }
+
+            Button {
+                id: stopAndQuitButton
+                objectName: "stopAndQuitButton"
+                text: qsTr("Stop")
+                highlighted: true
+                Material.foreground: theme.accentForeground
+                background: Rectangle {
+                    implicitWidth: 80
+                    implicitHeight: 36
+                    radius: Math.min(4, theme.radius)
+                    color: theme.accent
+                }
+                contentItem: Label {
+                    text: stopAndQuitButton.text
+                    color: theme.accentForeground
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+                onClicked: {
+                    backend.cancel()
+                    quitDialog.close()
+                    Qt.quit()
+                }
+            }
+        }
+
+        Label {
+            text: qsTr("The partial download will be removed.")
+            wrapMode: Text.Wrap
+        }
+    }
+
+    Shortcut {
+        sequence: "?"
+        context: Qt.ApplicationShortcut
+        onActivated: win.helpVisible = !win.helpVisible
+    }
+
+    Timer {
+        id: resolveTimer
+        interval: 700
+        repeat: false
+        onTriggered: backend.resolve()
+    }
+
+    Connections {
+        target: backend
+        function onTitleChanged() {
+            // The suggested name arrives just after this signal; select it once
+            // the text binding has caught up so typing replaces the whole name.
+            Qt.callLater(function() { nameField.selectAll() })
+        }
+    }
+
+    function statusLine() {
+        var parts = []
+        if (backend.stage.length > 0)
+            parts.push(qsTr("Stage: %1").arg(backend.stage))
+        if (backend.speed.length > 0)
+            parts.push(qsTr("Speed: %1").arg(backend.speed))
+        if (backend.eta.length > 0)
+            parts.push(qsTr("ETA: %1").arg(backend.eta))
+        return parts.join("  ·  ")
+    }
+
+    Shortcut {
+        sequence: "Space"
+        context: Qt.ApplicationShortcut
+        enabled: !urlField.activeFocus && !nameField.activeFocus && backend.canDownload
+        onActivated: backend.download()
+    }
+
+    Shortcut {
+        sequence: "Esc"
+        context: Qt.ApplicationShortcut
+        onActivated: {
+            if (win.helpVisible)
+                win.helpVisible = false
+            else if (quitDialog.opened)
+                quitDialog.close()
+            else
+                backend.cancel()
+        }
+    }
+
+    Shortcut {
+        sequence: "Q"
+        context: Qt.ApplicationShortcut
+        onActivated: {
+            if (backend.busy)
+                quitDialog.open()
+            else
+                Qt.quit()
+        }
+    }
+
 }

@@ -1,6 +1,7 @@
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QQmlEngine>
 #include <QQuickStyle>
 #include <QUrl>
 
@@ -24,6 +25,9 @@ int main(int argc, char *argv[])
 
     Theme theme;
     Backend backend;
+
+    // Lets QML bindings refer to Backend.Downloading and friends.
+    qmlRegisterUncreatableType<Backend>("Grabba", 1, 0, "Backend", "Enums only");
 
     QQmlApplicationEngine engine;
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
