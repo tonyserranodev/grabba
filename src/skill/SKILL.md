@@ -1,11 +1,13 @@
 ---
 name: grabba
-description: Download a YouTube link into ~/Samples as WAV or FLAC audio, or as video, with the Grabba CLI.
+description: Download a YouTube link into the sample folder (default ~/Samples) as WAV or FLAC audio, or as video, with the Grabba CLI.
 ---
 
 # Grabba
 
-Download a YouTube link into `~/Samples`. Audio is the default: the best audio stream is
+Download a YouTube link into the sample folder, which defaults to `~/Samples`. The window's
+**Change…** button picks another folder and remembers it; `GRABBA_DESTINATION` overrides it for a
+run, and the CLI saves where the window does. Audio is the default: the best audio stream is
 decoded to WAV, or to FLAC with `--flac`. Video is available at the best quality or capped to a
 height, with its streams merged without re-encoding.
 

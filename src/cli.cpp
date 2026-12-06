@@ -151,7 +151,8 @@ CliOptions parseCli(int argc, char *argv[])
 void printHelp(FILE *stream)
 {
     QTextStream out(stream);
-    out << "Download a YouTube link into ~/Samples. Audio WAV is the default.\n"
+    out << "Download a YouTube link into the sample folder (~/Samples by default).\n"
+           "Audio WAV is the default.\n"
            "\n"
            "Usage:\n"
            "  grabba <url> [--name NAME] [--wav|--flac|--video [HEIGHT]] [--json]\n"
