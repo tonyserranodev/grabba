@@ -8,6 +8,7 @@
 
 #include "backend.h"
 #include "cli.h"
+#include "settings.h"
 #include "theme.h"
 #include "translator.h"
 
@@ -61,6 +62,10 @@ int main(int argc, char *argv[])
 
     Theme theme;
     Backend backend;
+
+    QObject::connect(&backend, &Backend::destinationChanged, &backend, [&backend] {
+        Settings::setDestination(backend.destination());
+    });
 
     // Lets QML bindings refer to Backend.Downloading and friends.
     qmlRegisterUncreatableType<Backend>("Grabba", 1, 0, "Backend", "Enums only");

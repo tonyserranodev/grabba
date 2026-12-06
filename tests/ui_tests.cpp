@@ -165,12 +165,39 @@ private slots:
         QCOMPARE(ui.backend.status(), Backend::Downloading);
     }
 
+    void destinationRowShowsAndFollowsTheBackend()
+    {
+        Fixture ui;
+        QVERIFY(ui.window);
+        QObject *label = ui.find("destinationLabel");
+        QVERIFY(label);
+        QVERIFY(label->property("text").toString().contains(ui.destination));
+
+        const QString other = ui.dir.filePath("other samples");
+        ui.backend.setDestination(other);
+        QTRY_VERIFY(label->property("text").toString().contains(other));
+    }
+
+    void destinationButtonIsDisabledWhileBusy()
+    {
+        Fixture ui;
+        QVERIFY(ui.window);
+        QObject *button = ui.find("destinationButton");
+        QObject *dialog = ui.find("destinationDialog");
+        QVERIFY(button);
+        QVERIFY(dialog);
+        QVERIFY(button->property("enabled").toBool());
+
+        ui.resolveReady();
+        ui.startDownload();
+        QVERIFY(!button->property("enabled").toBool());
+    }
+
     void enterInNameFieldDownloads()
     {
         Fixture ui;
         QVERIFY(ui.window);
         ui.resolveReady();
-
         QObject *nameField = ui.find("nameField");
         QVERIFY(nameField);
         QVERIFY(nameField->setProperty("focus", true));

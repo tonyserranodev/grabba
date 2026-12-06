@@ -2,6 +2,7 @@ import Grabba 1.0
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
+import QtQuick.Dialogs
 import QtQuick.Layouts
 
 ApplicationWindow {
@@ -152,13 +153,29 @@ ApplicationWindow {
                 }
             }
 
-            Label {
-                text: qsTr("Saving to %1").arg(backend.destination)
+            RowLayout {
                 Layout.fillWidth: true
                 Layout.topMargin: 2
-                wrapMode: Text.Wrap
-                color: "#a0a0a8"
-                font.pixelSize: 13
+                spacing: 8
+
+                Label {
+                    id: destinationLabel
+                    objectName: "destinationLabel"
+                    text: qsTr("Saving to %1").arg(backend.destination)
+                    Layout.fillWidth: true
+                    wrapMode: Text.Wrap
+                    color: "#a0a0a8"
+                    font.pixelSize: 13
+                }
+
+                Button {
+                    id: destinationButton
+                    objectName: "destinationButton"
+                    text: qsTr("Change…")
+                    flat: true
+                    enabled: !backend.busy
+                    onClicked: destinationDialog.open()
+                }
             }
 
             ProgressBar {
@@ -279,6 +296,14 @@ ApplicationWindow {
                 }
             }
         }
+    }
+
+    FolderDialog {
+        id: destinationDialog
+        objectName: "destinationDialog"
+        title: qsTr("Choose where to save samples")
+        currentFolder: backend.destinationUrl
+        onAccepted: backend.destination = selectedFolder
     }
 
     Pane {
