@@ -8,6 +8,7 @@
 #include <QSettings>
 #include <QStringList>
 #include <QTemporaryDir>
+#include <QUrl>
 #include <QtTest>
 
 #include "backend.h"
@@ -343,6 +344,59 @@ private slots:
         Settings::setDestination(QString());
         Backend fallback;
         QCOMPARE(fallback.destination(), QDir::homePath() + "/Samples");
+    }
+
+    void destinationAcceptsAPlainPathAndAFileUrl()
+    {
+        QTemporaryDir dir;
+        Backend backend({}, {}, dir.path() + "/out", dir.path() + "/cache");
+        QSignalSpy spy(&backend, &Backend::destinationChanged);
+
+        const QString spaced = dir.path() + "/My Samples/Ünïcode";
+        backend.setDestination(spaced);
+        QCOMPARE(backend.destination(), spaced);
+        QCOMPARE(backend.destinationUrl(), QUrl::fromLocalFile(spaced));
+        QCOMPARE(spy.count(), 1);
+
+        backend.setDestination(QUrl::fromLocalFile(spaced).toString());
+        QCOMPARE(backend.destination(), spaced);
+        QCOMPARE(spy.count(), 1); // same value, no notification
+
+        backend.setDestination(QStringLiteral("C:/Music/Samples"));
+        QCOMPARE(backend.destination(), QStringLiteral("C:/Music/Samples"));
+        QCOMPARE(spy.count(), 2);
+    }
+
+    void destinationChangeIsIgnoredWhileDownloading()
+    {
+        QTemporaryDir dir;
+        const QString out = dir.path() + "/out";
+        QVERIFY(QDir().mkpath(out));
+        Backend backend(fakeDownloader(dir, "sleep 5\n"), "/bin/true", out, dir.path() + "/cache");
+        QVERIFY(resolveReady(backend));
+        backend.setFileName("My Video");
+        backend.download();
+        QTRY_COMPARE(backend.status(), Backend::Downloading);
+
+        backend.setDestination(dir.path() + "/elsewhere");
+        QCOMPARE(backend.destination(), out);
+        backend.cancel();
+    }
+
+    void downloadUsesTheNewDestinationAndRefusesAnExistingName()
+    {
+        QTemporaryDir dir;
+        const QString out = dir.path() + "/out";
+        QVERIFY(QDir().mkpath(out));
+        Backend backend(fakeDownloader(dir), "/bin/true", dir.path() + "/start", dir.path() + "/cache");
+        QVERIFY(resolveReady(backend));
+        backend.setFileName("My Video");
+        backend.setDestination(out);
+        QVERIFY(writeFile(out + "/My Video.mp4", "already here"));
+        backend.download();
+        QCOMPARE(backend.status(), Backend::Error);
+        QVERIFY(backend.errorMessage().contains("already exists", Qt::CaseInsensitive));
+        QCOMPARE(readFile(out + "/My Video.mp4"), QByteArray("already here"));
     }
 
     void downloadRefusesToReplaceAnExistingFile()

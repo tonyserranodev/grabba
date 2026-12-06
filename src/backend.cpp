@@ -323,6 +323,19 @@ void Backend::setFormat(const QString &id)
     emit formatChanged();
 }
 
+void Backend::setDestination(const QString &path)
+{
+    if (busy())
+        return;
+    QString normalized = path.trimmed();
+    if (normalized.startsWith(QStringLiteral("file:"), Qt::CaseInsensitive))
+        normalized = QUrl(normalized).toLocalFile();
+    if (normalized.isEmpty() || normalized == m_destination)
+        return;
+    m_destination = normalized;
+    emit destinationChanged();
+}
+
 void Backend::setFileName(const QString &name)
 {
     m_fileName = name;

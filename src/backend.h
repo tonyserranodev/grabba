@@ -4,6 +4,7 @@
 #include <QString>
 #include <QStringList>
 #include <QTimer>
+#include <QUrl>
 
 class Backend : public QObject {
     Q_OBJECT
@@ -15,6 +16,7 @@ class Backend : public QObject {
     Q_PROPERTY(Status status READ status NOTIFY statusChanged)
     Q_PROPERTY(QString errorMessage READ errorMessage NOTIFY errorMessageChanged)
     Q_PROPERTY(QString destination READ destination NOTIFY destinationChanged)
+    Q_PROPERTY(QUrl destinationUrl READ destinationUrl NOTIFY destinationChanged)
     Q_PROPERTY(QString outputPath READ outputPath NOTIFY outputPathChanged)
     Q_PROPERTY(bool busy READ busy NOTIFY busyChanged)
     Q_PROPERTY(bool canDownload READ canDownload NOTIFY canDownloadChanged)
@@ -52,6 +54,7 @@ public:
     Status status() const { return m_status; }
     QString errorMessage() const { return m_errorMessage; }
     QString destination() const { return m_destination; }
+    QUrl destinationUrl() const { return QUrl::fromLocalFile(m_destination); }
     QString outputPath() const { return m_outputPath; }
     double progress() const { return m_progress; }
     QString stage() const { return m_stage; }
@@ -64,6 +67,7 @@ public:
     void setUrl(const QString &url);
     void setFormat(const QString &id);
     void setFileName(const QString &name);
+    void setDestination(const QString &path);
     Q_INVOKABLE void resolve();
     Q_INVOKABLE void download();
     Q_INVOKABLE void cancel();
