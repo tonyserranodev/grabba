@@ -193,6 +193,54 @@ private slots:
         QVERIFY(!button->property("enabled").toBool());
     }
 
+    void escapeLeavesTheNameFieldThenSpaceDownloads()
+    {
+        Fixture ui;
+        QVERIFY(ui.window);
+        ui.resolveReady();
+
+        QObject *nameField = ui.find("nameField");
+        QVERIFY(nameField);
+        QVERIFY(nameField->setProperty("focus", true));
+        QTRY_VERIFY(nameField->property("activeFocus").toBool());
+
+        QTest::keyClick(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!nameField->property("activeFocus").toBool());
+        QTRY_VERIFY(!QFile::exists(ui.marker));
+
+        QTest::keyClick(ui.window, Qt::Key_Space);
+        QTRY_VERIFY(QFile::exists(ui.marker));
+        QCOMPARE(ui.backend.status(), Backend::Downloading);
+    }
+
+    void escapeOutsideAFieldStillCancels()
+    {
+        Fixture ui;
+        QVERIFY(ui.window);
+        ui.resolveReady();
+        ui.startDownload();
+
+        QTest::keyClick(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(ui.backend.status() != Backend::Downloading);
+        QVERIFY(QDir(ui.destination).isEmpty());
+    }
+
+    void clickingTheBackgroundLeavesTheField()
+    {
+        Fixture ui;
+        QVERIFY(ui.window);
+        ui.resolveReady();
+        QObject *nameField = ui.find("nameField");
+        QObject *background = ui.find("backgroundClick");
+        QVERIFY(nameField);
+        QVERIFY(background);
+        QVERIFY(nameField->setProperty("focus", true));
+        QTRY_VERIFY(nameField->property("activeFocus").toBool());
+
+        QTest::mouseClick(ui.window, Qt::LeftButton, Qt::NoModifier, QPoint(10, 10));
+        QTRY_VERIFY(!nameField->property("activeFocus").toBool());
+    }
+
     void enterInNameFieldDownloads()
     {
         Fixture ui;

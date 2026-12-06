@@ -31,6 +31,17 @@ ApplicationWindow {
         }
     }
 
+    // Clicking anywhere that is not a control leaves the text fields, so the
+    // keyboard shortcuts work again. The surface sits beneath the content;
+    // controls above it still receive their own clicks.
+    MouseArea {
+        id: backgroundClick
+        objectName: "backgroundClick"
+        anchors.fill: parent
+        acceptedButtons: Qt.LeftButton
+        onClicked: win.contentItem.forceActiveFocus()
+    }
+
     // Right-to-left languages mirror the window; the Translator sets the
     // application's layout direction.
     Item {
@@ -339,7 +350,7 @@ ApplicationWindow {
                 Label { text: qsTr("Enter"); font.bold: true }
                 Label { text: qsTr("Resolve or download") }
                 Label { text: qsTr("Esc"); font.bold: true }
-                Label { text: qsTr("Cancel") }
+                Label { text: qsTr("Leave a field, close the overlay, or cancel") }
                 Label { text: qsTr("Q"); font.bold: true }
                 Label { text: qsTr("Quit, asking first during a download") }
                 Label { text: qsTr("?"); font.bold: true }
@@ -494,6 +505,11 @@ ApplicationWindow {
                 quitDialog.close()
             else if (formatPicker.popup.opened)
                 formatPicker.popup.close()
+            else if (!backend.busy && (urlField.activeFocus || nameField.activeFocus)) {
+                urlField.focus = false
+                nameField.focus = false
+                win.contentItem.forceActiveFocus()
+            }
             else
                 backend.cancel()
         }
