@@ -5,11 +5,13 @@
 #include <QJsonObject>
 #include <QProcess>
 #include <QProcessEnvironment>
+#include <QSettings>
 #include <QStringList>
 #include <QTemporaryDir>
 #include <QtTest>
 
 #include "backend.h"
+#include "settings.h"
 #include "theme.h"
 #include "translator.h"
 
@@ -299,6 +301,48 @@ private slots:
         QCOMPARE(backend.status(), Backend::Error);
         QVERIFY(backend.errorMessage().contains("destination", Qt::CaseInsensitive));
         QVERIFY(!QFile::exists(dir.path() + "/ran"));
+    }
+
+    void settingsDestinationRoundTrips()
+    {
+        QTemporaryDir config;
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, config.path());
+        QVERIFY(Settings::destination().isEmpty());
+        Settings::setDestination("/tmp/My Samples");
+        QCOMPARE(Settings::destination(), QString("/tmp/My Samples"));
+        Settings::setDestination("/tmp/Other");
+        QCOMPARE(Settings::destination(), QString("/tmp/Other"));
+    }
+
+    void destinationPrecedenceExplicitThenEnvThenSavedThenDefault()
+    {
+        QTemporaryDir config;
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, config.path());
+        QTemporaryDir explicitDir;
+        QTemporaryDir envDir;
+        QTemporaryDir savedDir;
+
+        qunsetenv("GRABBA_DESTINATION");
+
+        // Saved beats the built-in default.
+        Settings::setDestination(savedDir.path());
+        Backend saved;
+        QCOMPARE(saved.destination(), savedDir.path());
+
+        // The environment beats the saved value.
+        qputenv("GRABBA_DESTINATION", envDir.path().toUtf8());
+        Backend fromEnv;
+        QCOMPARE(fromEnv.destination(), envDir.path());
+
+        // An explicit constructor path beats the environment.
+        Backend fromArgument({}, {}, explicitDir.path(), config.path() + "/cache");
+        QCOMPARE(fromArgument.destination(), explicitDir.path());
+
+        // Nothing set: the historical default.
+        qunsetenv("GRABBA_DESTINATION");
+        Settings::setDestination(QString());
+        Backend fallback;
+        QCOMPARE(fallback.destination(), QDir::homePath() + "/Samples");
     }
 
     void downloadRefusesToReplaceAnExistingFile()

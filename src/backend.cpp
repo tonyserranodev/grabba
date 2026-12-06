@@ -9,6 +9,8 @@
 #include <QUuid>
 #include <QUrl>
 
+#include "settings.h"
+
 #ifdef Q_OS_UNIX
 #include <unistd.h>
 #endif
@@ -84,7 +86,13 @@ QString resolveDestination(const QString &path)
 {
     if (!path.isEmpty())
         return path;
-    return environmentFirst("GRABBA_DESTINATION", QDir::homePath() + "/Samples");
+    const QString environment = environmentFirst("GRABBA_DESTINATION", QString());
+    if (!environment.isEmpty())
+        return environment;
+    const QString saved = Settings::destination();
+    if (!saved.isEmpty())
+        return saved;
+    return QDir::homePath() + "/Samples";
 }
 
 QString resolveCacheRoot(const QString &path)
