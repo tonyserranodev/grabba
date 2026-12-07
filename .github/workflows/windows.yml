@@ -1,0 +1,181 @@
+name: windows
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Resolve Qt 6.12 on the runner instead of pinning a patch or arch id:
+      # the latest 6.12.x, its 64-bit arch, and (for MinGW) the toolchain.
+      # PyPI's aqtinstall 3.3.0 predates the split repository layout that
+      # Qt 6.11+ publishes, so fall back to the pinned upstream commit that
+      # knows it. A missing version, arch or toolchain fails the job.
+      - name: Install Qt
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $aqtPinned = 'git+https://github.com/miurahr/aqtinstall@4c759852b1108cc801d8e24979136b895b5155d4'
+          python -m pip install --disable-pip-version-check --quiet aqtinstall
+          if ($LASTEXITCODE -ne 0) { throw "pip install aqtinstall failed" }
+
+          $version = (& python -m aqt list-qt windows desktop --spec 6.12 --latest-version | Select-Object -Last 1)
+          if ($LASTEXITCODE -ne 0 -or -not $version) { throw "aqtinstall cannot list Qt 6.12 versions for windows desktop" }
+          $version = "$version".Trim()
+          if ($version -notmatch '^6\.12\.\d+$') { throw "aqtinstall returned an unexpected Qt 6.12 version: '$version'" }
+
+          $archs = @((& python -m aqt list-qt windows desktop --arch $version) -split '\s+' | Where-Object { $_ })
+          if ($LASTEXITCODE -ne 0 -or $archs.Count -eq 0) {
+            Write-Host "PyPI aqtinstall cannot read the Qt 6.12 repository layout; installing the pinned upstream fix"
+            python -m pip install --disable-pip-version-check --quiet --force-reinstall --no-deps "aqtinstall @ $aqtPinned"
+            if ($LASTEXITCODE -ne 0) { throw "pip install of the pinned aqtinstall failed" }
+            $archs = @((& python -m aqt list-qt windows desktop --arch $version) -split '\s+' | Where-Object { $_ })
+            if ($LASTEXITCODE -ne 0 -or $archs.Count -eq 0) { throw "aqtinstall cannot list architectures for Qt $version" }
+          }
+          Write-Host "Qt $version architectures: $($archs -join ', ')"
+
+          if ($archs -contains 'win64_mingw') {
+            $arch = 'win64_mingw'
+            $toolchain = 'mingw'
+          } elseif ($archs -contains 'win64_msvc2022_64') {
+            $arch = 'win64_msvc2022_64'
+            $toolchain = 'msvc'
+          } else {
+            throw "Qt $version has no 64-bit Windows architecture (win64_mingw / win64_msvc2022_64): $($archs -join ', ')"
+          }
+
+          $toolGroup = ''
+          if ($toolchain -eq 'mingw') {
+            $groups = @((& python -m aqt list-tool windows desktop) -split '\s+' | Where-Object { $_ -match '^tools_mingw(\d+)$' })
+            if ($LASTEXITCODE -ne 0 -or $groups.Count -eq 0) { throw "aqtinstall lists no numbered MinGW toolchains" }
+            $toolGroup = $groups |
+              Sort-Object { [int]($_ -replace '^tools_mingw', '') } |
+              Select-Object -Last 1
+            if (-not $toolGroup) { throw "could not choose a MinGW toolchain from: $($groups -join ', ')" }
+            Write-Host "MinGW toolchain: $toolGroup (the newest aqtinstall offers)"
+          }
+
+          & python -m aqt install-qt windows desktop $version $arch -O C:\Qt
+          if ($LASTEXITCODE -ne 0) { throw "aqt install-qt failed for Qt $version $arch" }
+
+          $qmake = Get-ChildItem -Path "C:\Qt\$version" -Filter qmake.exe -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $qmake) { throw "qmake.exe not found under C:\Qt\$version after installing Qt $version" }
+          $qtBin = $qmake.DirectoryName
+          Write-Host "Qt bin: $qtBin"
+
+          $mingwBin = ''
+          if ($toolchain -eq 'mingw') {
+            & python -m aqt install-tool windows desktop $toolGroup -O C:\Qt
+            if ($LASTEXITCODE -ne 0) { throw "aqt install-tool failed for $toolGroup" }
+            $mingwRoot = Get-ChildItem -Path C:\Qt\Tools -Directory | Where-Object { $_.Name -like 'mingw*' } | Select-Object -First 1
+            if (-not $mingwRoot) { throw "MinGW toolchain directory not found under C:\Qt\Tools" }
+            $mingwBin = Join-Path $mingwRoot.FullName 'bin'
+            if (-not (Test-Path (Join-Path $mingwBin 'mingw32-make.exe'))) { throw "mingw32-make.exe is missing from $mingwBin" }
+            Write-Host "MinGW bin: $mingwBin"
+          }
+
+          @(
+            "QT_VERSION=$version",
+            "QT_ARCH=$arch",
+            "QT_TOOLCHAIN=$toolchain",
+            "QT_TOOL_GROUP=$toolGroup",
+            "QT_BIN=$qtBin",
+            "QT_MINGW_BIN=$mingwBin"
+          ) | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Set up the MSVC environment
+        if: env.QT_TOOLCHAIN == 'msvc'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $qmake = Join-Path $env:QT_BIN 'qmake.exe'
+          if (-not (Test-Path $qmake)) { throw "qmake not found at $qmake" }
+
+          $env:PATH = "$env:QT_BIN;$env:PATH"
+          if ($env:QT_TOOLCHAIN -eq 'mingw') {
+            $env:PATH = "$env:QT_MINGW_BIN;$env:PATH"
+            & $qmake grabba.pro
+            if ($LASTEXITCODE -ne 0) { throw "qmake failed" }
+            & mingw32-make -j2
+          } else {
+            & $qmake grabba.pro
+            if ($LASTEXITCODE -ne 0) { throw "qmake failed" }
+            & nmake
+          }
+          if ($LASTEXITCODE -ne 0) { throw "the build failed" }
+          if (-not (Test-Path 'release\grabba.exe')) { throw "release\grabba.exe was not produced" }
+
+      - name: Deploy
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $root = $env:GITHUB_WORKSPACE
+          $exe = Join-Path $root 'release\grabba.exe'
+          $stage = Join-Path $root 'grabba'
+          $windeployqt = Join-Path $env:QT_BIN 'windeployqt.exe'
+          if (-not (Test-Path $windeployqt)) { throw "windeployqt not found at $windeployqt" }
+          if (-not (Test-Path $exe)) { throw "release\grabba.exe is missing; refusing to deploy" }
+
+          if ($env:QT_TOOLCHAIN -eq 'mingw') { $env:PATH = "$env:QT_MINGW_BIN;$env:PATH" }
+          if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
+          New-Item -ItemType Directory $stage | Out-Null
+
+          & $windeployqt --release --compiler-runtime --qmldir (Join-Path $root 'src') --dir $stage $exe
+          if ($LASTEXITCODE -ne 0) { throw "windeployqt failed" }
+          Copy-Item $exe $stage -Force
+
+          # windeployqt normally brings the compiler runtime; top up if it did not.
+          if ($env:QT_TOOLCHAIN -eq 'mingw') {
+            foreach ($dll in 'libgcc_s_seh-1.dll', 'libstdc++-6.dll', 'libwinpthread-1.dll') {
+              if (-not (Test-Path (Join-Path $stage $dll)) -and (Test-Path (Join-Path $env:QT_MINGW_BIN $dll))) {
+                Copy-Item (Join-Path $env:QT_MINGW_BIN $dll) $stage
+              }
+            }
+          }
+          if (-not (Test-Path (Join-Path $stage 'platforms\qwindows.dll'))) { throw "windeployqt did not deploy platforms\qwindows.dll" }
+
+      - name: Package
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $root = $env:GITHUB_WORKSPACE
+          $stage = Join-Path $root 'grabba'
+          $zipPath = Join-Path $root 'Grabba-Windows.zip'
+
+          Copy-Item (Join-Path $root 'packaging\windows\README-WINDOWS.txt') $stage -Force
+          foreach ($file in 'grabba.exe', 'README-WINDOWS.txt', 'platforms\qwindows.dll') {
+            if (-not (Test-Path (Join-Path $stage $file))) { throw "the staged folder is missing $file" }
+          }
+
+          if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+          Compress-Archive -Path $stage -DestinationPath $zipPath
+
+          # The zip must keep grabba/ as its root and stay free of repository files.
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
+          try { $entries = @($zip.Entries | ForEach-Object { $_.FullName }) } finally { $zip.Dispose() }
+          foreach ($needed in 'grabba/grabba.exe', 'grabba/README-WINDOWS.txt', 'grabba/platforms/qwindows.dll') {
+            if ($entries -notcontains $needed) { throw "Grabba-Windows.zip is missing $needed" }
+          }
+          $leaks = @($entries | Where-Object { $_ -match '^(grabba/)?(build|tests|\.git|docs)/' })
+          if ($leaks.Count -gt 0) { throw "Grabba-Windows.zip contains repository files: $($leaks -join ', ')" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Grabba-Windows.zip
+          path: Grabba-Windows.zip
+          if-no-files-found: error
