@@ -375,6 +375,22 @@ private slots:
         QCOMPARE(spy.count(), 2);
     }
 
+    void destinationPropertyIsWritableLikeQmlAssignsIt()
+    {
+        // "backend.destination = selectedFolder" in QML goes through the
+        // property system. A READ-only property fails with a TypeError and
+        // the folder change is silently lost.
+        QTemporaryDir dir;
+        Backend backend({}, {}, dir.path() + "/out", dir.path() + "/cache");
+        const int index = Backend::staticMetaObject.indexOfProperty("destination");
+        QVERIFY(index >= 0);
+        const QMetaProperty property = Backend::staticMetaObject.property(index);
+        QVERIFY(property.isWritable());
+        const QString folder = QUrl::fromLocalFile(dir.path() + "/Music").toString();
+        QVERIFY(property.write(&backend, QVariant(folder)));
+        QCOMPARE(backend.destination(), dir.path() + "/Music");
+    }
+
     void destinationChangeIsIgnoredWhileDownloading()
     {
         QTemporaryDir dir;
