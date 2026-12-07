@@ -241,6 +241,40 @@ private slots:
         QTRY_VERIFY(!nameField->property("activeFocus").toBool());
     }
 
+    void escapeInUrlFieldWhileResolvingLeavesTheField()
+    {
+        Fixture ui(QStringLiteral("sleep 0.6; echo 'Late Title'"));
+        QVERIFY(ui.window);
+        QObject *urlField = ui.find("urlField");
+        QVERIFY(urlField);
+        QVERIFY(urlField->property("activeFocus").toBool());
+
+        ui.backend.setUrl("https://youtu.be/slow");
+        ui.backend.resolve();
+        QCOMPARE(ui.backend.status(), Backend::Resolving);
+
+        QTest::keyClick(ui.window, Qt::Key_Escape);
+        QTRY_VERIFY(!urlField->property("activeFocus").toBool());
+        QCOMPARE(ui.backend.status(), Backend::Resolving);
+        QTRY_COMPARE(ui.backend.status(), Backend::Ready);
+        QCOMPARE(ui.backend.title(), QStringLiteral("Late Title"));
+    }
+
+    void spaceDoesNotStealTheDestinationButton()
+    {
+        Fixture ui;
+        QVERIFY(ui.window);
+        ui.resolveReady();
+
+        QObject *button = ui.find("destinationButton");
+        QObject *shortcut = ui.find("spaceShortcut");
+        QVERIFY(button);
+        QVERIFY(shortcut);
+        QVERIFY(button->setProperty("focus", true));
+        QTRY_VERIFY(button->property("activeFocus").toBool());
+        QVERIFY(!shortcut->property("enabled").toBool());
+    }
+
     void enterInNameFieldDownloads()
     {
         Fixture ui;

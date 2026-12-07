@@ -18,7 +18,15 @@
 
 class GrabbaTests : public QObject {
     Q_OBJECT
+    QTemporaryDir m_config;
+
 private slots:
+    void initTestCase()
+    {
+        // Keep every default Backend away from the developer's real settings.
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_config.path());
+    }
+
     void backendConstructs()
     {
         Backend backend;
@@ -381,6 +389,29 @@ private slots:
         backend.setDestination(dir.path() + "/elsewhere");
         QCOMPARE(backend.destination(), out);
         backend.cancel();
+    }
+
+    void changingDestinationRecoversFromADuplicateNameError()
+    {
+        QTemporaryDir dir;
+        const QString out = dir.path() + "/out";
+        const QString other = dir.path() + "/other";
+        QVERIFY(QDir().mkpath(out));
+        QVERIFY(QDir().mkpath(other));
+        Backend backend(fakeDownloader(dir), "/bin/true", out, dir.path() + "/cache");
+        QVERIFY(resolveReady(backend));
+        backend.setFileName("My Video");
+        QVERIFY(writeFile(out + "/My Video.mp4", "already here"));
+        backend.download();
+        QCOMPARE(backend.status(), Backend::Error);
+
+        backend.setDestination(other);
+        QCOMPARE(backend.status(), Backend::Ready);
+        QVERIFY(backend.errorMessage().isEmpty());
+
+        backend.download();
+        QTRY_COMPARE(backend.status(), Backend::Done);
+        QVERIFY(QFile::exists(other + "/My Video.mp4"));
     }
 
     void downloadUsesTheNewDestinationAndRefusesAnExistingName()

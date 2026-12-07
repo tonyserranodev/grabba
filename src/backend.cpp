@@ -334,6 +334,13 @@ void Backend::setDestination(const QString &path)
         return;
     m_destination = normalized;
     emit destinationChanged();
+    // A download-time Error (name taken, bad folder) is fixable by choosing
+    // another folder, just as editing the name clears it.
+    if (m_status == Error && !m_title.isEmpty() && !m_fileName.trimmed().isEmpty()) {
+        m_errorMessage.clear();
+        emit errorMessageChanged();
+        setStatus(Ready);
+    }
 }
 
 void Backend::setFileName(const QString &name)

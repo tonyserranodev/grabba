@@ -484,10 +484,14 @@ ApplicationWindow {
     }
 
     Shortcut {
+        objectName: "spaceShortcut"
         sequence: "Space"
         context: Qt.ApplicationShortcut
+        // A focused control owns Space: typing in a field, opening the format
+        // picker, or pressing a button such as Change… or help.
         enabled: !urlField.activeFocus && !nameField.activeFocus
                  && !formatPicker.activeFocus && !formatPicker.popup.opened
+                 && !destinationButton.activeFocus && !helpButton.activeFocus
                  && backend.canDownload
         onActivated: {
             resolveTimer.stop()
@@ -505,7 +509,8 @@ ApplicationWindow {
                 quitDialog.close()
             else if (formatPicker.popup.opened)
                 formatPicker.popup.close()
-            else if (!backend.busy && (urlField.activeFocus || nameField.activeFocus)) {
+            else if (backend.status !== Backend.Downloading &&
+                     (urlField.activeFocus || nameField.activeFocus)) {
                 urlField.focus = false
                 nameField.focus = false
                 win.contentItem.forceActiveFocus()
