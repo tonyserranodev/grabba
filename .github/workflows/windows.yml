@@ -125,14 +125,18 @@ jobs:
 
           $root = $env:GITHUB_WORKSPACE
           $exe = Join-Path $root 'release\grabba.exe'
-          $stage = Join-Path $root 'grabba'
+          # upload-artifact uses its path argument as the artifact root, so the
+          # staged folder lives one level down: uploading dist keeps grabba/ as
+          # the root of the downloaded zip.
+          $dist = Join-Path $root 'dist'
+          $stage = Join-Path $dist 'grabba'
           $windeployqt = Join-Path $env:QT_BIN 'windeployqt.exe'
           if (-not (Test-Path $windeployqt)) { throw "windeployqt not found at $windeployqt" }
           if (-not (Test-Path $exe)) { throw "release\grabba.exe is missing; refusing to deploy" }
 
           if ($env:QT_TOOLCHAIN -eq 'mingw') { $env:PATH = "$env:QT_MINGW_BIN;$env:PATH" }
-          if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
-          New-Item -ItemType Directory $stage | Out-Null
+          if (Test-Path $dist) { Remove-Item $dist -Recurse -Force }
+          New-Item -ItemType Directory $stage -Force | Out-Null
 
           & $windeployqt --release --compiler-runtime --qmldir (Join-Path $root 'src') --dir $stage $exe
           if ($LASTEXITCODE -ne 0) { throw "windeployqt failed" }
@@ -153,29 +157,28 @@ jobs:
           $ErrorActionPreference = 'Stop'
 
           $root = $env:GITHUB_WORKSPACE
-          $stage = Join-Path $root 'grabba'
-          $zipPath = Join-Path $root 'Grabba-Windows.zip'
+          $dist = Join-Path $root 'dist'
+          $stage = Join-Path $dist 'grabba'
 
           Copy-Item (Join-Path $root 'packaging\windows\README-WINDOWS.txt') $stage -Force
           foreach ($file in 'grabba.exe', 'README-WINDOWS.txt', 'platforms\qwindows.dll') {
             if (-not (Test-Path (Join-Path $stage $file))) { throw "the staged folder is missing $file" }
           }
 
-          if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
-          Compress-Archive -Path $stage -DestinationPath $zipPath
-
-          # The zip must keep grabba/ as its root and stay free of repository files.
-          Add-Type -AssemblyName System.IO.Compression.FileSystem
-          $zip = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
-          try { $entries = @($zip.Entries | ForEach-Object { $_.FullName }) } finally { $zip.Dispose() }
-          foreach ($needed in 'grabba/grabba.exe', 'grabba/README-WINDOWS.txt', 'grabba/platforms/qwindows.dll') {
-            if ($entries -notcontains $needed) { throw "Grabba-Windows.zip is missing $needed" }
+          # The upload root must hold exactly the grabba folder, so the
+          # downloaded zip has grabba/ at its root and one unzip gives the app.
+          $topLevel = @(Get-ChildItem -Path $dist -Force | ForEach-Object { $_.Name })
+          if ($topLevel.Count -ne 1 -or $topLevel[0] -ne 'grabba') {
+            throw "the upload root must contain only grabba\, found: $($topLevel -join ', ')"
           }
-          $leaks = @($entries | Where-Object { $_ -match '^(grabba/)?(build|tests|\.git|docs)/' })
-          if ($leaks.Count -gt 0) { throw "Grabba-Windows.zip contains repository files: $($leaks -join ', ')" }
+
+          $relative = Get-ChildItem -Path $stage -Recurse -Force -File |
+            ForEach-Object { $_.FullName.Substring($stage.Length).TrimStart('\') -replace '\\', '/' }
+          $leaks = @($relative | Where-Object { $_ -match '(^|/)(build|tests|\.git|docs)/' })
+          if ($leaks.Count -gt 0) { throw "the staged folder contains repository files: $($leaks -join ', ')" }
 
       - uses: actions/upload-artifact@v4
         with:
-          name: Grabba-Windows.zip
-          path: Grabba-Windows.zip
+          name: Grabba-Windows
+          path: dist
           if-no-files-found: error

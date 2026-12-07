@@ -78,7 +78,7 @@ Grabba is built with Qt 6 (`qt6-base`, `qt6-declarative`, `qt6-wayland`) and nee
 
 ## Windows
 
-A portable Windows build is published by the `windows` GitHub Actions workflow: open **Actions → windows → the latest successful run** and download the `Grabba-Windows.zip` artifact. Unzip it anywhere and run `grabba.exe` from the `grabba` folder — nothing is installed. Keep the folder together, because the exe needs the Qt DLLs beside it.
+A portable Windows build is published by the `windows` GitHub Actions workflow: open **Actions → windows → the latest successful run** and download the `Grabba-Windows` artifact, which arrives as `Grabba-Windows.zip`. Unzip it once and run `grabba.exe` from the `grabba` folder inside — nothing is installed. Keep the folder together, because the exe needs the Qt DLLs beside it.
 
 The same `yt-dlp` and `ffmpeg` requirements apply: install them with `winget install yt-dlp.yt-dlp` and `winget install Gyan.FFmpeg`, then reopen the terminal so they are on `PATH`. Downloads land in the `Samples` folder of your user folder, and settings are kept in `%APPDATA%\grabba`. The exe is unsigned, so SmartScreen asks for **More info → Run anyway** on the first launch; the zip's `README-WINDOWS.txt` repeats all of this.
 
