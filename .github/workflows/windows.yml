@@ -302,6 +302,7 @@ jobs:
           $match = Select-String -Path 'src\main.cpp' -Pattern 'kVersion\[\]\s*=\s*"([^"]+)"'
           if (-not $match) { throw "kVersion not found in src\main.cpp" }
           $version = $match.Matches[0].Groups[1].Value
+          $env:GRABBA_VERSION = $version
           "GRABBA_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
           $iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue).Source
