@@ -70,9 +70,17 @@ jobs:
             Write-Host "MinGW toolchain: $toolGroup (the newest aqtinstall offers)"
           }
 
-          & python -m aqt install-qt windows desktop $version $arch -O C:\Qt
-          if ($LASTEXITCODE -ne 0) { throw "aqt install-qt failed for Qt $version $arch" }
-
+          $installedQt = $false
+          for ($i = 1; $i -le 3 -and -not $installedQt; $i++) {
+            & python -m aqt install-qt windows desktop $version $arch -O C:\Qt
+            if ($LASTEXITCODE -eq 0) {
+              $installedQt = $true
+            } else {
+              Write-Host "aqt install-qt failed (attempt $i of 3); retrying"
+              Start-Sleep -Seconds (10 * $i)
+            }
+          }
+          if (-not $installedQt) { throw "aqt install-qt failed for Qt $version $arch" }
           $qmake = Get-ChildItem -Path "C:\Qt\$version" -Filter qmake.exe -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1
           if (-not $qmake) { throw "qmake.exe not found under C:\Qt\$version after installing Qt $version" }
           $qtBin = $qmake.DirectoryName
@@ -80,8 +88,17 @@ jobs:
 
           $mingwBin = ''
           if ($toolchain -eq 'mingw') {
-            & python -m aqt install-tool windows desktop $toolGroup -O C:\Qt
-            if ($LASTEXITCODE -ne 0) { throw "aqt install-tool failed for $toolGroup" }
+            $installedTool = $false
+            for ($i = 1; $i -le 3 -and -not $installedTool; $i++) {
+              & python -m aqt install-tool windows desktop $toolGroup -O C:\Qt
+              if ($LASTEXITCODE -eq 0) {
+                $installedTool = $true
+              } else {
+                Write-Host "aqt install-tool failed (attempt $i of 3); retrying"
+                Start-Sleep -Seconds (10 * $i)
+              }
+            }
+            if (-not $installedTool) { throw "aqt install-tool failed for $toolGroup" }
             $mingwRoot = Get-ChildItem -Path C:\Qt\Tools -Directory | Where-Object { $_.Name -like 'mingw*' } | Select-Object -First 1
             if (-not $mingwRoot) { throw "MinGW toolchain directory not found under C:\Qt\Tools" }
             $mingwBin = Join-Path $mingwRoot.FullName 'bin'
