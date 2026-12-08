@@ -393,6 +393,7 @@ git commit -m "Give the Windows exe an icon"
 - Modify: `.github/workflows/windows.yml`
 - Create: `packaging/windows/licenses/yt-dlp.txt` (Unlicense text)
 - Create: `packaging/windows/licenses/README.txt` (component list and source URLs)
+- Create: `packaging/windows/licenses/qt/` (LGPLv3, GPLv3, and a README)
 
 **Interfaces:**
 - The staged `dist/grabba/` gains `yt-dlp.exe`, `ffmpeg.exe`, `ffprobe.exe`,
@@ -402,10 +403,12 @@ git commit -m "Give the Windows exe an icon"
 
 - [ ] **Step 1: Write the licence files**
 
-Create `packaging/windows/licenses/yt-dlp.txt` with the Unlicense text, and
+Create `packaging/windows/licenses/yt-dlp.txt` with the Unlicense text,
 `packaging/windows/licenses/README.txt` listing Grabba (MIT), Qt (LGPLv3, see
 `qt/`), yt-dlp (Unlicense), and ffmpeg (GPLv3, see `ffmpeg/`), with each
-component's source URL.
+component's source URL, and `packaging/windows/licenses/qt/` with the LGPLv3
+and GPLv3 texts plus a README naming the Qt version, the dynamic-linking
+arrangement, the Qt source URL, and Qt's third-party notices page.
 
 - [ ] **Step 2: Add the dependency staging step**
 
@@ -452,23 +455,23 @@ corresponding source for this ffmpeg build on request through
 https://github.com/tonyserranodev/grabba/issues
 "@ | Set-Content (Join-Path $stage 'licenses\ffmpeg\SOURCE-OFFER.txt')
 
-# Qt notices: copy the installation's LICENSES directory
-$qtLicenses = Get-ChildItem -Path "C:\Qt\$env:QT_VERSION" -Directory -Recurse -Filter LICENSES |
-  Select-Object -First 1
-if (-not $qtLicenses) { throw "Qt LICENSES directory not found under C:\Qt\$env:QT_VERSION" }
-Copy-Item $qtLicenses.FullName (Join-Path $stage 'licenses\qt') -Recurse
+# Qt notices: copy the vendored licence directory
+$qtLicenses = Join-Path $env:GITHUB_WORKSPACE 'packaging\windows\licenses\qt'
+if (-not (Test-Path $qtLicenses)) { throw "the vendored Qt licence directory is missing" }
+Copy-Item $qtLicenses (Join-Path $stage 'licenses\qt') -Recurse
 
 Copy-Item (Join-Path $env:GITHUB_WORKSPACE 'packaging\windows\licenses\yt-dlp.txt') (Join-Path $stage 'licenses')
 Copy-Item (Join-Path $env:GITHUB_WORKSPACE 'packaging\windows\licenses\README.txt') (Join-Path $stage 'licenses')
 Copy-Item (Join-Path $env:GITHUB_WORKSPACE 'LICENSE') (Join-Path $stage 'licenses\grabba.txt')
-foreach ($f in 'yt-dlp.exe','ffmpeg.exe','ffprobe.exe','licenses\grabba.txt','licenses\README.txt','licenses\ffmpeg\LICENSE.txt','licenses\ffmpeg\SOURCE-OFFER.txt') {
+foreach ($f in 'yt-dlp.exe','ffmpeg.exe','ffprobe.exe','licenses\grabba.txt','licenses\README.txt','licenses\ffmpeg\LICENSE.txt','licenses\ffmpeg\SOURCE-OFFER.txt','licenses\qt\README.txt','licenses\qt\LGPL-3.0-only.txt') {
   if (-not (Test-Path (Join-Path $stage $f))) { throw "staged folder is missing $f" }
 }
 ```
 
 Set `FFMPEG_URL` and `FFMPEG_SHA256` as job-level `env` values, pinned to a
-specific Gyan.dev essentials release at implementation time. Set `GITHUB_TOKEN:
-${{ secrets.GITHUB_TOKEN }}` for the API call.
+specific Gyan.dev essentials release fetched from the project's GitHub release
+mirror at implementation time. Set `GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}`
+for the API call.
 
 - [ ] **Step 3: Update the leak/assertion step**
 

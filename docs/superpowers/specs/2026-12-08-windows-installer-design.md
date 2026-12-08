@@ -47,8 +47,9 @@ give the brother.
 - `yt-dlp.exe` — the official standalone Windows build, the latest release at
   build time, verified against the release's `SHA2-256SUMS`.
 - `ffmpeg.exe` and `ffprobe.exe` — a pinned Gyan.dev "essentials" build,
-  verified against a SHA-256 recorded in the workflow. `ffmpeg` rarely needs
-  updating; it stays pinned.
+  fetched from the GitHub release mirror (gyan.dev itself intermittently
+  returns 503) and verified against a SHA-256 recorded in the workflow.
+  `ffmpeg` rarely needs updating; it stays pinned.
 - `licenses/` — the texts that must travel with a public release:
   - `licenses/grabba.txt` — MIT.
   - `licenses/yt-dlp.txt` — Unlicense.
@@ -57,11 +58,11 @@ give the brother.
     URL, and a written offer to provide the corresponding source through the
     repository. This is a public release, so the URL alone is not the whole
     story; the offer file is cheap and makes the conveyance explicit.
-  - `licenses/qt/` — the Qt installation's `LICENSES/` directory (LGPLv3,
-    GPLv3, and the bundled third-party notices) plus a `README.txt` naming the
-    Qt version, the dynamic-linking arrangement, and the Qt source URL. The
-    workflow copies this from the Qt install and fails if it is missing; Qt is
-    the largest bundled component and must not be undocumented.
+  - `licenses/qt/` — vendored Qt licence texts: LGPLv3 and GPLv3, plus a
+    README naming the Qt version, the dynamic-linking arrangement, the Qt
+    source URL, and Qt's third-party notices page. The binary Qt install has no
+    `LICENSES/` directory, so the texts live in the repo instead of being
+    copied on the runner.
 - The staged folder also carries `README-WINDOWS.txt` and the app icon.
 
 ### App changes
@@ -219,8 +220,8 @@ the installer is roughly 130–200 MB compressed. Both are well within limits.
 - **CLI redirection:** attach to the parent console only when no usable
   inherited stdout/stderr exists; redirected or piped `--json` keeps its
   handle.
-- **Qt notices:** the Qt install's `LICENSES/` and a Qt README are copied into
-  `licenses/qt/`; the build fails if they are missing.
+- **Qt notices:** vendored LGPLv3/GPLv3 texts and a Qt README in
+  `licenses/qt/`; the binary Qt install has no `LICENSES/` directory to copy.
 - **ffmpeg source:** GPLv3 text, the exact build and source URLs, and a
   written `SOURCE-OFFER.txt` — not a bare URL.
 - **Update button:** always visible; a package-managed or read-only yt-dlp
