@@ -407,8 +407,8 @@ Create `packaging/windows/licenses/yt-dlp.txt` with the Unlicense text,
 `packaging/windows/licenses/README.txt` listing Grabba (MIT), Qt (LGPLv3, see
 `qt/`), yt-dlp (Unlicense), and ffmpeg (GPLv3, see `ffmpeg/`), with each
 component's source URL, and `packaging/windows/licenses/qt/` with the LGPLv3
-and GPLv3 texts plus a README naming the Qt version, the dynamic-linking
-arrangement, the Qt source URL, and Qt's third-party notices page.
+and GPLv3 texts plus a README template containing `@QT_VERSION@`, which CI
+fills with the installed Qt version and a versioned source URL.
 
 - [ ] **Step 2: Add the dependency staging step**
 
@@ -459,6 +459,9 @@ https://github.com/tonyserranodev/grabba/issues
 $qtLicenses = Join-Path $env:GITHUB_WORKSPACE 'packaging\windows\licenses\qt'
 if (-not (Test-Path $qtLicenses)) { throw "the vendored Qt licence directory is missing" }
 Copy-Item $qtLicenses (Join-Path $stage 'licenses\qt') -Recurse
+$qtReadme = Join-Path $stage 'licenses\qt\README.txt'
+(Get-Content $qtReadme -Raw) -replace '@QT_VERSION@', $env:QT_VERSION | Set-Content $qtReadme -NoNewline
+if (Select-String -Path $qtReadme -Pattern '@QT_VERSION@' -Quiet) { throw "Qt version placeholder remains" }
 
 Copy-Item (Join-Path $env:GITHUB_WORKSPACE 'packaging\windows\licenses\yt-dlp.txt') (Join-Path $stage 'licenses')
 Copy-Item (Join-Path $env:GITHUB_WORKSPACE 'packaging\windows\licenses\README.txt') (Join-Path $stage 'licenses')

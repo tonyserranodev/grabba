@@ -237,9 +237,13 @@ jobs:
           $ffmpegLicense = Join-Path $ffmpegRoot 'LICENSE'
           if (-not (Test-Path $ffmpegLicense)) { throw "ffmpeg LICENSE not found in the archive" }
           Copy-Item $ffmpegLicense (Join-Path $licenses 'ffmpeg\LICENSE.txt')
+          $ffmpegReadme = Join-Path $ffmpegRoot 'README.txt'
+          if (-not (Test-Path $ffmpegReadme)) { throw "ffmpeg README not found in the archive" }
+          Copy-Item $ffmpegReadme (Join-Path $licenses 'ffmpeg\README.txt')
+          $ffmpegVersion = (Split-Path $ffmpegRoot -Leaf) -replace '^ffmpeg-', '' -replace '-essentials_build$', ''
           $offer = @(
             "ffmpeg build: $env:FFMPEG_URL",
-            "ffmpeg source: https://ffmpeg.org/download.html",
+            "ffmpeg source: https://ffmpeg.org/releases/ffmpeg-$ffmpegVersion.tar.xz",
             "Grabba offers, for three years from the release date, to provide the",
             "corresponding source for this ffmpeg build on request through",
             "https://github.com/tonyserranodev/grabba/issues"
@@ -249,6 +253,12 @@ jobs:
           $qtLicenses = Join-Path $env:GITHUB_WORKSPACE 'packaging\windows\licenses\qt'
           if (-not (Test-Path $qtLicenses)) { throw "the vendored Qt licence directory is missing" }
           Copy-Item $qtLicenses (Join-Path $licenses 'qt') -Recurse
+          $qtReadme = Join-Path $licenses 'qt\README.txt'
+          if (-not (Test-Path $qtReadme)) { throw "the Qt licence README is missing" }
+          (Get-Content $qtReadme -Raw) -replace '@QT_VERSION@', $env:QT_VERSION | Set-Content $qtReadme -NoNewline
+          if (Select-String -Path $qtReadme -Pattern '@QT_VERSION@' -Quiet) {
+            throw "the Qt licence README still has a version placeholder"
+          }
 
           Copy-Item (Join-Path $env:GITHUB_WORKSPACE 'packaging\windows\licenses\yt-dlp.txt') $licenses
           Copy-Item (Join-Path $env:GITHUB_WORKSPACE 'packaging\windows\licenses\README.txt') $licenses
@@ -256,7 +266,8 @@ jobs:
 
           foreach ($file in 'yt-dlp.exe', 'ffmpeg.exe', 'ffprobe.exe',
                            'licenses\grabba.txt', 'licenses\README.txt',
-                           'licenses\ffmpeg\LICENSE.txt', 'licenses\ffmpeg\SOURCE-OFFER.txt',
+                           'licenses\ffmpeg\LICENSE.txt', 'licenses\ffmpeg\README.txt',
+                           'licenses\ffmpeg\SOURCE-OFFER.txt',
                            'licenses\qt\README.txt', 'licenses\qt\LGPL-3.0-only.txt') {
             if (-not (Test-Path (Join-Path $stage $file))) { throw "the staged folder is missing $file" }
           }

@@ -25,6 +25,10 @@ ApplicationWindow {
     // Closing the window is quitting, so it asks the same question as Q and
     // keeps the window open until the person decides.
     onClosing: function(close) {
+        if (backend.updating) {
+            close.accepted = false
+            return
+        }
         if (backend.busy) {
             close.accepted = false
             quitDialog.open()
@@ -511,6 +515,7 @@ ApplicationWindow {
         enabled: !urlField.activeFocus && !nameField.activeFocus
                  && !formatPicker.activeFocus && !formatPicker.popup.opened
                  && !destinationButton.activeFocus && !helpButton.activeFocus
+                 && !updateYtdlpButton.activeFocus
                  && backend.canDownload
         onActivated: {
             resolveTimer.stop()
@@ -543,6 +548,8 @@ ApplicationWindow {
         sequence: "Q"
         context: Qt.ApplicationShortcut
         onActivated: {
+            if (backend.updating)
+                return
             if (backend.busy)
                 quitDialog.open()
             else

@@ -635,6 +635,7 @@ void Backend::updateYtdlp()
     m_updating = true;
     emit updateMessageChanged();
     emit updatingChanged();
+    emit canDownloadChanged();
     m_updateTimeout.start();
     m_updateProcess.start(m_ytdlp, {QStringLiteral("-U")});
 }
@@ -660,6 +661,7 @@ void Backend::onUpdateFinished(int exitCode, QProcess::ExitStatus exitStatus)
     m_updateTimedOut = false;
     m_updating = false;
     emit updatingChanged();
+    emit canDownloadChanged();
     emit updateMessageChanged();
 }
 
@@ -672,6 +674,7 @@ void Backend::onUpdateError(QProcess::ProcessError error)
     m_updating = false;
     m_updateMessage = tr("yt-dlp could not be started.");
     emit updatingChanged();
+    emit canDownloadChanged();
     emit updateMessageChanged();
 }
 

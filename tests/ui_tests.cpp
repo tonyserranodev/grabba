@@ -306,6 +306,52 @@ private slots:
         QVERIFY(!button->property("enabled").toBool());
     }
 
+    void downloadIsDisabledWhileUpdating()
+    {
+        Fixture ui(QStringLiteral("echo 'Video'"), false, QStringLiteral("sleep 5"),
+                   QStringLiteral("sleep 0.6; echo 'yt-dlp is up to date (2026.12.01)'"));
+        QVERIFY(ui.window);
+        ui.resolveReady();
+        QObject *update = ui.find("updateYtdlpButton");
+        QObject *download = ui.find("downloadButton");
+        QVERIFY(update);
+        QVERIFY(download);
+        QVERIFY(invoke(update, "clicked"));
+        QTRY_VERIFY(ui.backend.updating());
+        QVERIFY(!download->property("enabled").toBool());
+        QTRY_VERIFY(!ui.backend.updating());
+        QTRY_VERIFY(download->property("enabled").toBool());
+    }
+
+    void spaceDoesNotStealTheUpdateButton()
+    {
+        Fixture ui;
+        QVERIFY(ui.window);
+        ui.resolveReady();
+        QObject *button = ui.find("updateYtdlpButton");
+        QObject *shortcut = ui.find("spaceShortcut");
+        QVERIFY(button);
+        QVERIFY(shortcut);
+        QVERIFY(button->setProperty("focus", true));
+        QTRY_VERIFY(button->property("activeFocus").toBool());
+        QVERIFY(!shortcut->property("enabled").toBool());
+    }
+
+    void closingIsBlockedWhileUpdating()
+    {
+        Fixture ui(QStringLiteral("echo 'Video'"), false, QStringLiteral("sleep 5"),
+                   QStringLiteral("sleep 0.8; echo 'yt-dlp is up to date (2026.12.01)'"));
+        QVERIFY(ui.window);
+        ui.resolveReady();
+        QObject *update = ui.find("updateYtdlpButton");
+        QVERIFY(update);
+        QVERIFY(invoke(update, "clicked"));
+        QTRY_VERIFY(ui.backend.updating());
+        QVERIFY(!ui.window->close());
+        QVERIFY(ui.window->isVisible());
+        QTRY_VERIFY(!ui.backend.updating());
+    }
+
     void enterInNameFieldDownloads()
     {
         Fixture ui;

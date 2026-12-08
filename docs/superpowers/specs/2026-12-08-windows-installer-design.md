@@ -59,10 +59,11 @@ give the brother.
     repository. This is a public release, so the URL alone is not the whole
     story; the offer file is cheap and makes the conveyance explicit.
   - `licenses/qt/` — vendored Qt licence texts: LGPLv3 and GPLv3, plus a
-    README naming the Qt version, the dynamic-linking arrangement, the Qt
-    source URL, and Qt's third-party notices page. The binary Qt install has no
-    `LICENSES/` directory, so the texts live in the repo instead of being
-    copied on the runner.
+    README template that staging fills with the exact Qt version and a
+    versioned source URL, the dynamic-linking arrangement, and Qt's
+    third-party notices page. The binary Qt install has no `LICENSES/`
+    directory, so the texts live in the repo instead of being copied on the
+    runner.
 - The staged folder also carries `README-WINDOWS.txt` and the app icon.
 
 ### App changes
@@ -70,7 +71,7 @@ give the brother.
 - **Find the bundled binaries first.** Resolution order becomes: explicit
   constructor path (tests) → `GRABBA_YTDLP` / `GRABBA_FFMPEG` → next to
   `grabba.exe` → PATH. Add
-  `static QString Backend::findExecutableIn(const QString &directory, const QString &name)`
+  `static QString Backend::findBundled(const QString &directory, const QString &name)`
   so the bundled lookup is testable on Linux; `resolveYtdlp`/`resolveFfmpeg`
   call it with `QCoreApplication::applicationDirPath()`.
 - **Tell yt-dlp where ffmpeg is.** `downloadArguments` gains an optional
@@ -154,7 +155,7 @@ the installer is roughly 130–200 MB compressed. Both are well within limits.
 
 ### Testing
 
-- **Linux unit tests** cover the new logic: `findExecutableIn` finds an
+- **Linux unit tests** cover the new logic: `findBundled` finds an
   executable in a temp directory and ignores a missing one; the explicit and
   environment paths still win; `downloadArguments` includes
   `--ffmpeg-location` when given and omits it otherwise; `updateYtdlp` reports
@@ -220,8 +221,9 @@ the installer is roughly 130–200 MB compressed. Both are well within limits.
 - **CLI redirection:** attach to the parent console only when no usable
   inherited stdout/stderr exists; redirected or piped `--json` keeps its
   handle.
-- **Qt notices:** vendored LGPLv3/GPLv3 texts and a Qt README in
-  `licenses/qt/`; the binary Qt install has no `LICENSES/` directory to copy.
+- **Qt notices:** vendored LGPLv3/GPLv3 texts and a Qt README filled with the
+  exact Qt version at staging time; the binary Qt install has no `LICENSES/`
+  directory to copy.
 - **ffmpeg source:** GPLv3 text, the exact build and source URLs, and a
   written `SOURCE-OFFER.txt` — not a bare URL.
 - **Update button:** always visible; a package-managed or read-only yt-dlp
