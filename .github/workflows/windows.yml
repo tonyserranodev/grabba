@@ -259,3 +259,30 @@ jobs:
           name: Grabba-Windows
           path: dist
           if-no-files-found: error
+
+      - name: Build installer
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $match = Select-String -Path 'src\main.cpp' -Pattern 'kVersion\[\]\s*=\s*"([^"]+)"'
+          if (-not $match) { throw "kVersion not found in src\main.cpp" }
+          $version = $match.Matches[0].Groups[1].Value
+          "GRABBA_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+          $iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) {
+            choco install innosetup --no-progress -y
+            $iscc = 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe'
+          }
+          if (-not (Test-Path $iscc)) { throw "ISCC.exe not found" }
+          & $iscc /Qp 'packaging\windows\grabba.iss'
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+          if (-not (Test-Path "dist\installer\Grabba-Setup-$version.exe")) {
+            throw "the installer was not produced"
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Grabba-Setup
+          path: dist/installer
+          if-no-files-found: error
