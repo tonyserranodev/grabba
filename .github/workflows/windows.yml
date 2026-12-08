@@ -168,15 +168,28 @@ jobs:
           $stage = Join-Path $env:GITHUB_WORKSPACE 'dist\grabba'
           if (-not (Test-Path $stage)) { throw "the staged folder is missing; run Deploy first" }
 
+          function Get-WithRetry([string]$uri, [string]$outFile) {
+            for ($i = 1; $i -le 3; $i++) {
+              try {
+                Invoke-WebRequest $uri -OutFile $outFile
+                return
+              } catch {
+                if ($i -eq 3) { throw }
+                Write-Host "download failed (attempt $i of 3): $uri; retrying"
+                Start-Sleep -Seconds (5 * $i)
+              }
+            }
+          }
+
           # yt-dlp: the latest release, verified against the published sums.
           $headers = @{ Authorization = "Bearer $env:GITHUB_TOKEN" }
           $release = Invoke-RestMethod -Headers $headers 'https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest'
           $tag = $release.tag_name
           if (-not $tag) { throw "could not read the latest yt-dlp release" }
           $base = "https://github.com/yt-dlp/yt-dlp/releases/download/$tag"
-          Invoke-WebRequest "$base/yt-dlp.exe" -OutFile (Join-Path $stage 'yt-dlp.exe')
+          Get-WithRetry "$base/yt-dlp.exe" (Join-Path $stage 'yt-dlp.exe')
           $sumsFile = Join-Path $env:RUNNER_TEMP 'yt-dlp-sums.txt'
-          Invoke-WebRequest "$base/SHA2-256SUMS" -OutFile $sumsFile
+          Get-WithRetry "$base/SHA2-256SUMS" $sumsFile
           $line = Get-Content $sumsFile | Where-Object { $_ -match 'yt-dlp\.exe\s*$' } | Select-Object -First 1
           if (-not $line) { throw "yt-dlp.exe is not listed in SHA2-256SUMS" }
           $expected = ($line -split '\s+')[0]
@@ -186,7 +199,7 @@ jobs:
 
           # ffmpeg: a pinned Gyan.dev essentials build, verified by hash.
           $zip = Join-Path $env:RUNNER_TEMP 'ffmpeg.zip'
-          Invoke-WebRequest $env:FFMPEG_URL -OutFile $zip
+          Get-WithRetry $env:FFMPEG_URL $zip
           if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() -ne $env:FFMPEG_SHA256.ToLower()) {
             throw "ffmpeg checksum mismatch"
           }
