@@ -132,6 +132,27 @@ QString firstErrorLine(const QByteArray &output)
     }
     return last.isEmpty() ? QCoreApplication::translate("Backend", "yt-dlp failed.") : last;
 }
+
+QString firstNonEmptyLine(const QByteArray &output)
+{
+    for (const QString &raw : QString::fromUtf8(output).split(QLatin1Char('\n'))) {
+        const QString line = raw.trimmed();
+        if (!line.isEmpty())
+            return line;
+    }
+    return QString();
+}
+
+QString lastNonEmptyLine(const QByteArray &output)
+{
+    QString last;
+    for (const QString &raw : QString::fromUtf8(output).split(QLatin1Char('\n'))) {
+        const QString line = raw.trimmed();
+        if (!line.isEmpty())
+            last = line;
+    }
+    return last;
+}
 } // namespace
 
 QString Backend::normalizeUrl(const QString &input)
@@ -264,6 +285,8 @@ Backend::Backend(const QString &ytdlp, const QString &ffmpeg, const QString &des
     m_resolveTimeout.setInterval(m_resolveTimeoutMs);
     m_stallTimeout.setSingleShot(true);
     m_stallTimeout.setInterval(m_stallTimeoutMs);
+    m_updateTimeout.setSingleShot(true);
+    m_updateTimeout.setInterval(120000);
     connect(&m_process, &QProcess::finished, this, &Backend::onResolveFinished);
     connect(&m_process, &QProcess::errorOccurred, this, &Backend::onProcessError);
     connect(&m_resolveTimeout, &QTimer::timeout, this, &Backend::onResolveTimeout);
@@ -272,6 +295,9 @@ Backend::Backend(const QString &ytdlp, const QString &ffmpeg, const QString &des
     connect(&m_downloadProcess, &QProcess::readyReadStandardOutput, this,
             &Backend::onDownloadReadyRead);
     connect(&m_stallTimeout, &QTimer::timeout, this, &Backend::onStallTimeout);
+    connect(&m_updateProcess, &QProcess::finished, this, &Backend::onUpdateFinished);
+    connect(&m_updateProcess, &QProcess::errorOccurred, this, &Backend::onUpdateError);
+    connect(&m_updateTimeout, &QTimer::timeout, this, &Backend::onUpdateTimeout);
 }
 
 Backend::~Backend()
@@ -279,6 +305,7 @@ Backend::~Backend()
     ++m_generation; // ignore anything the dying processes emit
     m_resolveTimeout.stop();
     m_stallTimeout.stop();
+    m_updateTimeout.stop();
     if (m_process.state() != QProcess::NotRunning) {
         m_process.kill();
         m_process.waitForFinished(1000);
@@ -286,6 +313,10 @@ Backend::~Backend()
     if (m_downloadProcess.state() != QProcess::NotRunning) {
         m_downloadProcess.kill();
         m_downloadProcess.waitForFinished(1000);
+    }
+    if (m_updateProcess.state() != QProcess::NotRunning) {
+        m_updateProcess.kill();
+        m_updateProcess.waitForFinished(1000);
     }
     removeCache();
 }
@@ -297,7 +328,7 @@ bool Backend::busy() const
 
 bool Backend::canDownload() const
 {
-    return m_status == Ready && !m_fileName.isEmpty();
+    return m_status == Ready && !m_fileName.isEmpty() && !m_updating;
 }
 
 void Backend::setStatus(Status status)
@@ -382,7 +413,7 @@ void Backend::setFileName(const QString &name)
 
 void Backend::resolve()
 {
-    if (busy() || m_process.state() != QProcess::NotRunning)
+    if (busy() || m_updating || m_process.state() != QProcess::NotRunning)
         return;
     if (m_url.isEmpty() || (!m_url.startsWith(QStringLiteral("http://"), Qt::CaseInsensitive) &&
                             !m_url.startsWith(QStringLiteral("https://"), Qt::CaseInsensitive))) {
@@ -595,6 +626,63 @@ void Backend::cancel()
     emit finished(false);
 }
 
+void Backend::updateYtdlp()
+{
+    if (busy() || m_updating || m_ytdlp.isEmpty())
+        return;
+    m_updateMessage.clear();
+    m_updateTimedOut = false;
+    m_updating = true;
+    emit updateMessageChanged();
+    emit updatingChanged();
+    m_updateTimeout.start();
+    m_updateProcess.start(m_ytdlp, {QStringLiteral("-U")});
+}
+
+void Backend::onUpdateFinished(int exitCode, QProcess::ExitStatus exitStatus)
+{
+    m_updateTimeout.stop();
+    const QByteArray out = m_updateProcess.readAllStandardOutput();
+    const QByteArray err = m_updateProcess.readAllStandardError();
+    if (m_updateTimedOut) {
+        m_updateMessage = tr("yt-dlp update timed out.");
+    } else if (exitCode == 0 && exitStatus == QProcess::NormalExit) {
+        QString message = lastNonEmptyLine(out);
+        if (message.isEmpty())
+            message = lastNonEmptyLine(err);
+        m_updateMessage = message.isEmpty() ? tr("yt-dlp is up to date.") : message;
+    } else {
+        QString message = firstNonEmptyLine(err);
+        if (message.isEmpty())
+            message = firstNonEmptyLine(out);
+        m_updateMessage = message.isEmpty() ? tr("yt-dlp could not be updated.") : message;
+    }
+    m_updateTimedOut = false;
+    m_updating = false;
+    emit updatingChanged();
+    emit updateMessageChanged();
+}
+
+void Backend::onUpdateError(QProcess::ProcessError error)
+{
+    if (!m_updating || error != QProcess::FailedToStart)
+        return;
+    m_updateTimeout.stop();
+    m_updateTimedOut = false;
+    m_updating = false;
+    m_updateMessage = tr("yt-dlp could not be started.");
+    emit updatingChanged();
+    emit updateMessageChanged();
+}
+
+void Backend::onUpdateTimeout()
+{
+    if (!m_updating || m_updateProcess.state() == QProcess::NotRunning)
+        return;
+    m_updateTimedOut = true;
+    m_updateProcess.kill();
+}
+
 void Backend::onDownloadReadyRead()
 {
     if (m_status != Downloading || m_processGeneration != m_generation)
@@ -682,7 +770,7 @@ void Backend::download()
 {
     // Ready is the only state a download may start from: Done and Error must
     // not re-run, and a re-run after Done would only say "already exists".
-    if (m_status != Ready)
+    if (m_status != Ready || m_updating)
         return;
     if (m_url.isEmpty()) {
         finishWithError(tr("Paste a link first."));

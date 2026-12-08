@@ -287,6 +287,15 @@ ApplicationWindow {
                     onClicked: backend.openDestination()
                 }
 
+                Button {
+                    id: updateYtdlpButton
+                    objectName: "updateYtdlpButton"
+                    text: backend.updating ? qsTr("Updating…") : qsTr("Update yt-dlp")
+                    flat: true
+                    enabled: !backend.busy && !backend.updating
+                    onClicked: backend.updateYtdlp()
+                }
+
                 Item {
                     Layout.fillWidth: true
                 }
@@ -305,6 +314,16 @@ ApplicationWindow {
                     flat: true
                     onClicked: win.helpVisible = true
                 }
+            }
+
+            Label {
+                objectName: "updateMessageLabel"
+                text: backend.updateMessage
+                visible: text.length > 0
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                color: "#c8c8d0"
+                font.pixelSize: 13
             }
         }
     }

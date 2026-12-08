@@ -24,6 +24,8 @@ class Backend : public QObject {
     Q_PROPERTY(QString stage READ stage NOTIFY progressChanged)
     Q_PROPERTY(QString speed READ speed NOTIFY progressChanged)
     Q_PROPERTY(QString eta READ eta NOTIFY progressChanged)
+    Q_PROPERTY(bool updating READ updating NOTIFY updatingChanged)
+    Q_PROPERTY(QString updateMessage READ updateMessage NOTIFY updateMessageChanged)
 
 public:
     enum Status { Empty, Resolving, Ready, Downloading, Done, Error };
@@ -60,6 +62,8 @@ public:
     QString stage() const { return m_stage; }
     QString speed() const { return m_speed; }
     QString eta() const { return m_eta; }
+    bool updating() const { return m_updating; }
+    QString updateMessage() const { return m_updateMessage; }
 
     bool busy() const;
     bool canDownload() const;
@@ -72,6 +76,7 @@ public:
     Q_INVOKABLE void download();
     Q_INVOKABLE void cancel();
     Q_INVOKABLE void openDestination();
+    Q_INVOKABLE void updateYtdlp();
 
     static QString parseTitle(const QByteArray &output);
     static Progress parseProgressLine(const QString &line);
@@ -102,6 +107,8 @@ signals:
     void busyChanged();
     void canDownloadChanged();
     void progressChanged();
+    void updatingChanged();
+    void updateMessageChanged();
     void resolved(bool ok);
     void finished(bool ok);
 
@@ -120,6 +127,9 @@ private:
     void drainDownloadOutput();
     void handleDownloadOutput(const QString &line);
     void onStallTimeout();
+    void onUpdateFinished(int exitCode, QProcess::ExitStatus exitStatus);
+    void onUpdateError(QProcess::ProcessError error);
+    void onUpdateTimeout();
 
     QString m_ytdlp;
     QString m_ffmpeg;
@@ -160,4 +170,9 @@ private:
     QProcess m_downloadProcess;
     QTimer m_resolveTimeout;
     QTimer m_stallTimeout;
+    QProcess m_updateProcess;
+    QTimer m_updateTimeout;
+    bool m_updating = false;
+    bool m_updateTimedOut = false;
+    QString m_updateMessage;
 };

@@ -49,6 +49,7 @@ class UiTests : public QObject {
         QString screenshot = QCoreApplication::applicationDirPath() + "/../screenshot.png";
         QString titleAnswer;
         QString downloadBody;
+        QString updateAnswer;
         Backend backend;
         Theme theme;
         Translator translator;
@@ -59,11 +60,14 @@ class UiTests : public QObject {
         // there, so the window can show a readable ~/Samples-style path.
         Fixture(const QString &answer = QStringLiteral("echo 'Video'"),
                 bool neutralDestination = false,
-                const QString &download = QStringLiteral("sleep 5"))
+                const QString &download = QStringLiteral("sleep 5"),
+                const QString &update = QStringLiteral("echo 'yt-dlp is up to date (2026.12.01)'"))
             : destination(neutralDestination ? QStringLiteral("/home/you/Samples")
                                              : dir.filePath("out")),
               titleAnswer(answer.isEmpty() ? QStringLiteral("echo 'Video'") : answer),
               downloadBody(download.isEmpty() ? QStringLiteral("sleep 5") : download),
+              updateAnswer(update.isEmpty() ? QStringLiteral("echo 'yt-dlp is up to date (2026.12.01)'")
+                                            : update),
               backend(fakeYtdlp(), "/bin/true", destination, dir.filePath("cache")),
               theme(dir.filePath("current")),
               translator(dir.filePath("language"), dir.path())
@@ -103,14 +107,14 @@ class UiTests : public QObject {
         {
             const QString body = QStringLiteral(
                                      "#!/bin/sh\n"
-                                     "case \"$*\" in *--print*) %1; exit 0;; esac\n"
+                                     "case \"$*\" in *--print*) %1; exit 0;; *-U*) %5; exit 0;; esac\n"
                                      "prev=''\n"
                                      "for a in \"$@\"; do\n"
                                      "  if [ \"$prev\" = '-o' ]; then printf '%s\\n' \"$*\" > '%2'; echo $$ > '%3'; fi\n"
                                      "  prev=\"$a\"\n"
                                      "done\n"
                                      "%4\n")
-                                     .arg(titleAnswer, marker, pidFile, downloadBody);
+                                     .arg(titleAnswer, marker, pidFile, downloadBody, updateAnswer);
             const QString path = dir.filePath("yt-dlp");
             QFile file(path);
             if (file.open(QIODevice::WriteOnly)) {
@@ -273,6 +277,30 @@ private slots:
         QVERIFY(button->setProperty("focus", true));
         QTRY_VERIFY(button->property("activeFocus").toBool());
         QVERIFY(!shortcut->property("enabled").toBool());
+    }
+
+    void updateYtdlpButtonShowsTheResult()
+    {
+        Fixture ui;
+        QVERIFY(ui.window);
+        QObject *button = ui.find("updateYtdlpButton");
+        QObject *message = ui.find("updateMessageLabel");
+        QVERIFY(button);
+        QVERIFY(message);
+        QVERIFY(invoke(button, "clicked"));
+        QTRY_VERIFY(message->property("visible").toBool());
+        QTRY_VERIFY(message->property("text").toString().contains("up to date"));
+    }
+
+    void updateYtdlpButtonIsDisabledWhileDownloading()
+    {
+        Fixture ui;
+        QVERIFY(ui.window);
+        ui.resolveReady();
+        ui.startDownload();
+        QObject *button = ui.find("updateYtdlpButton");
+        QVERIFY(button);
+        QVERIFY(!button->property("enabled").toBool());
     }
 
     void enterInNameFieldDownloads()

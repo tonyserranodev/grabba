@@ -164,6 +164,60 @@ private slots:
                      .contains("--ffmpeg-location"));
     }
 
+    void updateYtdlpReportsUpToDate()
+    {
+        QTemporaryDir dir;
+        const QString fake = fakeYtdlp(dir,
+            "case \"$*\" in *-U*) echo 'yt-dlp is up to date (2026.12.01)'; exit 0;; esac\n"
+            "exit 1\n");
+        Backend backend(fake, "/bin/true", dir.path() + "/out", dir.path() + "/cache");
+        QSignalSpy spy(&backend, &Backend::updatingChanged);
+        backend.updateYtdlp();
+        QTRY_VERIFY(!backend.updating());
+        QVERIFY(backend.updateMessage().contains("up to date"));
+        QVERIFY(spy.count() >= 2);
+    }
+
+    void updateYtdlpReportsAnUpdate()
+    {
+        QTemporaryDir dir;
+        const QString fake = fakeYtdlp(dir,
+            "case \"$*\" in *-U*) echo 'Updated yt-dlp to version 2026.12.02'; exit 0;; esac\n"
+            "exit 1\n");
+        Backend backend(fake, "/bin/true", dir.path() + "/out", dir.path() + "/cache");
+        backend.updateYtdlp();
+        QTRY_VERIFY(!backend.updating());
+        QVERIFY(backend.updateMessage().contains("Updated yt-dlp"));
+    }
+
+    void updateYtdlpReportsFailure()
+    {
+        QTemporaryDir dir;
+        const QString fake = fakeYtdlp(dir,
+            "case \"$*\" in *-U*) echo 'ERROR: unable to update'; exit 1;; esac\n"
+            "exit 1\n");
+        Backend backend(fake, "/bin/true", dir.path() + "/out", dir.path() + "/cache");
+        backend.updateYtdlp();
+        QTRY_VERIFY(!backend.updating());
+        QVERIFY(backend.updateMessage().contains("unable to update"));
+    }
+
+    void updateYtdlpIsRefusedWhileDownloading()
+    {
+        QTemporaryDir dir;
+        const QString out = dir.path() + "/out";
+        QVERIFY(QDir().mkpath(out));
+        Backend backend(fakeDownloader(dir, "sleep 5\n"), "/bin/true", out, dir.path() + "/cache");
+        QVERIFY(resolveReady(backend));
+        backend.setFileName("My Video");
+        backend.download();
+        QTRY_COMPARE(backend.status(), Backend::Downloading);
+        backend.updateYtdlp();
+        QVERIFY(!backend.updating());
+        QVERIFY(backend.updateMessage().isEmpty());
+        backend.cancel();
+    }
+
     void resolveSetsTitleAndSuggestedName()
     {
         QTemporaryDir dir;
