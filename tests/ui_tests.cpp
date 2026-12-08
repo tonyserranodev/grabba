@@ -107,7 +107,10 @@ class UiTests : public QObject {
         {
             const QString body = QStringLiteral(
                                      "#!/bin/sh\n"
-                                     "case \"$*\" in *--print*) %1; exit 0;; *-U*) %5; exit 0;; esac\n"
+                                     "for a in \"$@\"; do\n"
+                                     "  if [ \"$a\" = '-U' ]; then %5; exit 0; fi\n"
+                                     "done\n"
+                                     "case \"$*\" in *--print*) %1; exit 0;; esac\n"
                                      "prev=''\n"
                                      "for a in \"$@\"; do\n"
                                      "  if [ \"$prev\" = '-o' ]; then printf '%s\\n' \"$*\" > '%2'; echo $$ > '%3'; fi\n"
