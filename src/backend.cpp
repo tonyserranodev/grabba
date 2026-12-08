@@ -72,14 +72,28 @@ QString resolveYtdlp(const QString &path)
 {
     if (!path.isEmpty())
         return path;
-    return environmentFirst("GRABBA_YTDLP", QStandardPaths::findExecutable("yt-dlp"));
+    const QString environment = environmentFirst("GRABBA_YTDLP", QString());
+    if (!environment.isEmpty())
+        return environment;
+    const QString bundled = Backend::findBundled(QCoreApplication::applicationDirPath(),
+                                                 QStringLiteral("yt-dlp"));
+    if (!bundled.isEmpty())
+        return bundled;
+    return QStandardPaths::findExecutable("yt-dlp");
 }
 
 QString resolveFfmpeg(const QString &path)
 {
     if (!path.isEmpty())
         return path;
-    return environmentFirst("GRABBA_FFMPEG", QStandardPaths::findExecutable("ffmpeg"));
+    const QString environment = environmentFirst("GRABBA_FFMPEG", QString());
+    if (!environment.isEmpty())
+        return environment;
+    const QString bundled = Backend::findBundled(QCoreApplication::applicationDirPath(),
+                                                 QStringLiteral("ffmpeg"));
+    if (!bundled.isEmpty())
+        return bundled;
+    return QStandardPaths::findExecutable("ffmpeg");
 }
 
 QString resolveDestination(const QString &path)
@@ -193,6 +207,11 @@ bool Backend::targetExists(const QString &directory, const QString &name)
     return false;
 }
 
+QString Backend::findBundled(const QString &directory, const QString &name)
+{
+    return QStandardPaths::findExecutable(name, {directory});
+}
+
 QStringList Backend::resolveArguments(const QString &url)
 {
     return {QStringLiteral("--no-playlist"), QStringLiteral("--skip-download"),
@@ -201,7 +220,8 @@ QStringList Backend::resolveArguments(const QString &url)
 }
 
 QStringList Backend::downloadArguments(const QString &url, const QString &name,
-                                       const QString &cacheDir, const QString &format)
+                                       const QString &cacheDir, const QString &format,
+                                       const QString &ffmpegLocation)
 {
     // The name is a base name, but yt-dlp still expands its output template.
     // Doubling '%' keeps a literal percent sign (or a title that looks like a
@@ -223,8 +243,10 @@ QStringList Backend::downloadArguments(const QString &url, const QString &name,
                                 "%(progress.total_bytes_estimate)s/%(progress.speed)s/"
                                 "%(progress.eta)s")
               << QStringLiteral("-o")
-              << cacheDir + QLatin1Char('/') + escaped + QStringLiteral(".%(ext)s")
-              << QStringLiteral("--") << url;
+              << cacheDir + QLatin1Char('/') + escaped + QStringLiteral(".%(ext)s");
+    if (!ffmpegLocation.isEmpty())
+        arguments << QStringLiteral("--ffmpeg-location") << ffmpegLocation;
+    arguments << QStringLiteral("--") << url;
     return arguments;
 }
 
@@ -727,7 +749,8 @@ void Backend::download()
     setStatus(Downloading);
     m_stallTimeout.setInterval(m_stallTimeoutMs);
     m_downloadProcess.start(m_ytdlp,
-                            downloadArguments(m_url, m_fileName, cacheDir, m_downloadFormat));
+                            downloadArguments(m_url, m_fileName, cacheDir, m_downloadFormat,
+                                              m_ffmpeg));
     if (m_status != Downloading) { // a synchronous FailedToStart already stopped it
         removeCache();
         return;

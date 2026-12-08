@@ -141,6 +141,29 @@ private slots:
                      .contains("--merge-output-format"));
     }
 
+    void findBundledFindsAnExecutableBesideTheApp()
+    {
+        QTemporaryDir dir;
+        const QString ytdlp = dir.filePath("yt-dlp");
+        QVERIFY(writeFile(ytdlp, "#!/bin/sh\nexit 0\n", true));
+        QCOMPARE(Backend::findBundled(dir.path(), "yt-dlp"), ytdlp);
+        QCOMPARE(Backend::findBundled(dir.path(), "ffmpeg"), QString());
+    }
+
+    void downloadArgumentsAddFfmpegLocation()
+    {
+        const QString url = "https://youtu.be/abc";
+        const QStringList args =
+            Backend::downloadArguments(url, "My Video", "/tmp/cache", "audio-wav", "/app/ffmpeg");
+        const int at = args.indexOf("--ffmpeg-location");
+        QVERIFY(at >= 0);
+        QCOMPARE(args.at(at + 1), QString("/app/ffmpeg"));
+        QCOMPARE(args.mid(args.size() - 2), QStringList({"--", url}));
+
+        QVERIFY(!Backend::downloadArguments(url, "My Video", "/tmp/cache", "audio-wav")
+                     .contains("--ffmpeg-location"));
+    }
+
     void resolveSetsTitleAndSuggestedName()
     {
         QTemporaryDir dir;

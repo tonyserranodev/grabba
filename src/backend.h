@@ -81,9 +81,11 @@ public:
     static QString normalizeUrl(const QString &input);
     static QString sanitizeName(const QString &title);
     static bool targetExists(const QString &directory, const QString &name);
+    static QString findBundled(const QString &directory, const QString &name);
     static QStringList resolveArguments(const QString &url);
     static QStringList downloadArguments(const QString &url, const QString &name,
-                                         const QString &cacheDir, const QString &format);
+                                         const QString &cacheDir, const QString &format,
+                                         const QString &ffmpegLocation = {});
     static QString findDownloadedFile(const QString &directory);
     static bool moveWithoutReplacing(const QString &source, const QString &target, QString *error = nullptr);
 
