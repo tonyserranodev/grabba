@@ -154,6 +154,78 @@ jobs:
           }
           if (-not (Test-Path (Join-Path $stage 'platforms\qwindows.dll'))) { throw "windeployqt did not deploy platforms\qwindows.dll" }
 
+      - name: Stage runtime dependencies
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FFMPEG_URL: https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.0.2-essentials_build.zip
+          FFMPEG_SHA256: 60f467265b1e312373dbcd92200c2618a74850f98d3d078e94296bb3fa2047ba
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $env:GITHUB_WORKSPACE 'dist\grabba'
+          if (-not (Test-Path $stage)) { throw "the staged folder is missing; run Deploy first" }
+
+          # yt-dlp: the latest release, verified against the published sums.
+          $headers = @{ Authorization = "Bearer $env:GITHUB_TOKEN" }
+          $release = Invoke-RestMethod -Headers $headers 'https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest'
+          $tag = $release.tag_name
+          if (-not $tag) { throw "could not read the latest yt-dlp release" }
+          $base = "https://github.com/yt-dlp/yt-dlp/releases/download/$tag"
+          Invoke-WebRequest "$base/yt-dlp.exe" -OutFile (Join-Path $stage 'yt-dlp.exe')
+          $sums = (Invoke-WebRequest "$base/SHA2-256SUMS").Content
+          $line = ($sums -split "`n" | Where-Object { $_ -match 'yt-dlp\.exe\s*$' } | Select-Object -First 1)
+          if (-not $line) { throw "yt-dlp.exe is not listed in SHA2-256SUMS" }
+          $expected = ($line -split '\s+')[0]
+          $actual = (Get-FileHash (Join-Path $stage 'yt-dlp.exe') -Algorithm SHA256).Hash.ToLower()
+          if ($actual -ne $expected.ToLower()) { throw "yt-dlp checksum mismatch" }
+          Write-Host "yt-dlp $tag staged"
+
+          # ffmpeg: a pinned Gyan.dev essentials build, verified by hash.
+          $zip = Join-Path $env:RUNNER_TEMP 'ffmpeg.zip'
+          Invoke-WebRequest $env:FFMPEG_URL -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() -ne $env:FFMPEG_SHA256.ToLower()) {
+            throw "ffmpeg checksum mismatch"
+          }
+          $extract = Join-Path $env:RUNNER_TEMP 'ffmpeg'
+          if (Test-Path $extract) { Remove-Item $extract -Recurse -Force }
+          Expand-Archive $zip -DestinationPath $extract -Force
+          $ffmpeg = Get-ChildItem $extract -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          if (-not $ffmpeg) { throw "ffmpeg.exe not found in the archive" }
+          Copy-Item $ffmpeg.FullName $stage
+          $ffprobe = Join-Path $ffmpeg.DirectoryName 'ffprobe.exe'
+          if (-not (Test-Path $ffprobe)) { throw "ffprobe.exe is missing beside ffmpeg.exe" }
+          Copy-Item $ffprobe $stage
+
+          # Licences: ffmpeg's own files, Qt's notices, and the vendored texts.
+          $licenses = Join-Path $stage 'licenses'
+          New-Item -ItemType Directory (Join-Path $licenses 'ffmpeg') -Force | Out-Null
+          $ffmpegRoot = Split-Path $ffmpeg.DirectoryName -Parent
+          $ffmpegLicense = Join-Path $ffmpegRoot 'LICENSE'
+          if (-not (Test-Path $ffmpegLicense)) { throw "ffmpeg LICENSE not found in the archive" }
+          Copy-Item $ffmpegLicense (Join-Path $licenses 'ffmpeg\LICENSE.txt')
+          $offer = @(
+            "ffmpeg build: $env:FFMPEG_URL",
+            "ffmpeg source: https://ffmpeg.org/download.html",
+            "Grabba offers, for three years from the release date, to provide the",
+            "corresponding source for this ffmpeg build on request through",
+            "https://github.com/tonyserranodev/grabba/issues"
+          )
+          $offer | Set-Content (Join-Path $licenses 'ffmpeg\SOURCE-OFFER.txt')
+
+          $qtLicenses = Get-ChildItem -Path "C:\Qt\$env:QT_VERSION" -Directory -Recurse -Filter LICENSES |
+            Select-Object -First 1
+          if (-not $qtLicenses) { throw "Qt LICENSES directory not found under C:\Qt\$env:QT_VERSION" }
+          Copy-Item $qtLicenses.FullName (Join-Path $licenses 'qt') -Recurse
+
+          Copy-Item (Join-Path $env:GITHUB_WORKSPACE 'packaging\windows\licenses\yt-dlp.txt') $licenses
+          Copy-Item (Join-Path $env:GITHUB_WORKSPACE 'packaging\windows\licenses\README.txt') $licenses
+          Copy-Item (Join-Path $env:GITHUB_WORKSPACE 'LICENSE') (Join-Path $licenses 'grabba.txt')
+
+          foreach ($file in 'yt-dlp.exe', 'ffmpeg.exe', 'ffprobe.exe',
+                           'licenses\grabba.txt', 'licenses\README.txt',
+                           'licenses\ffmpeg\LICENSE.txt', 'licenses\ffmpeg\SOURCE-OFFER.txt') {
+            if (-not (Test-Path (Join-Path $stage $file))) { throw "the staged folder is missing $file" }
+          }
+
       - name: Package
         run: |
           $ErrorActionPreference = 'Stop'
@@ -163,7 +235,10 @@ jobs:
           $stage = Join-Path $dist 'grabba'
 
           Copy-Item (Join-Path $root 'packaging\windows\README-WINDOWS.txt') $stage -Force
-          foreach ($file in 'grabba.exe', 'README-WINDOWS.txt', 'platforms\qwindows.dll') {
+          foreach ($file in 'grabba.exe', 'README-WINDOWS.txt', 'platforms\qwindows.dll',
+                           'yt-dlp.exe', 'ffmpeg.exe', 'ffprobe.exe',
+                           'licenses\grabba.txt', 'licenses\README.txt',
+                           'licenses\ffmpeg\LICENSE.txt', 'licenses\ffmpeg\SOURCE-OFFER.txt') {
             if (-not (Test-Path (Join-Path $stage $file))) { throw "the staged folder is missing $file" }
           }
 
