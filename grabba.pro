@@ -2,6 +2,7 @@ QT += core gui qml quick quickcontrols2
 CONFIG += c++17 release
 TARGET = grabba
 TEMPLATE = app
+win32: RC_ICONS = packaging/windows/grabba.ico
 HEADERS += \
     src/backend.h \
     src/cli.h \
