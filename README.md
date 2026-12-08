@@ -78,8 +78,10 @@ Grabba is built with Qt 6 (`qt6-base`, `qt6-declarative`, `qt6-wayland`) and nee
 
 ## Windows
 
-A portable Windows build is published by the `windows` GitHub Actions workflow: open **Actions → windows → the latest successful run** and download the `Grabba-Windows` artifact, which arrives as `Grabba-Windows.zip`. Unzip it once and run `grabba.exe` from the `grabba` folder inside — nothing is installed. Keep the folder together, because the exe needs the Qt DLLs beside it.
+Download **Grabba-Setup-&lt;version&gt;.exe** from the [latest release](https://github.com/tonyserranodev/grabba/releases/latest) and run it. It installs for the current user — no admin prompt — with a Start Menu entry, and includes Qt, `yt-dlp`, and `ffmpeg`, so there is nothing else to install.
 
-The same `yt-dlp` and `ffmpeg` requirements apply: install them with `winget install yt-dlp.yt-dlp` and `winget install Gyan.FFmpeg`, then reopen the terminal so they are on `PATH`. Downloads land in the `Samples` folder of your user folder, and settings are kept in `%APPDATA%\grabba`. The exe is unsigned, so SmartScreen asks for **More info → Run anyway** on the first launch; the zip's `README-WINDOWS.txt` repeats all of this.
+The release page also carries **Grabba-Windows.zip**, the portable folder for running without installing: unzip it once, keep the folder together, and run `grabba.exe` from the `grabba` folder inside.
+
+SmartScreen warns on first run because the build is unsigned: **More info → Run anyway**. When YouTube changes and downloads start failing, press **Update yt-dlp** in the window. Downloads land in the `Samples` folder of your user folder, and settings are kept in `%APPDATA%\grabba`. The installed `README-WINDOWS.txt` repeats all of this.
 
 On Linux, the PKGBUILD in `pkgbuild/` stays the install path.
