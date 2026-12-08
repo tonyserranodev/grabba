@@ -229,10 +229,9 @@ jobs:
           )
           $offer | Set-Content (Join-Path $licenses 'ffmpeg\SOURCE-OFFER.txt')
 
-          $qtLicenses = Get-ChildItem -Path "C:\Qt\$env:QT_VERSION" -Directory -Recurse -Filter LICENSES |
-            Select-Object -First 1
-          if (-not $qtLicenses) { throw "Qt LICENSES directory not found under C:\Qt\$env:QT_VERSION" }
-          Copy-Item $qtLicenses.FullName (Join-Path $licenses 'qt') -Recurse
+          $qtLicenses = Join-Path $env:GITHUB_WORKSPACE 'packaging\windows\licenses\qt'
+          if (-not (Test-Path $qtLicenses)) { throw "the vendored Qt licence directory is missing" }
+          Copy-Item $qtLicenses (Join-Path $licenses 'qt') -Recurse
 
           Copy-Item (Join-Path $env:GITHUB_WORKSPACE 'packaging\windows\licenses\yt-dlp.txt') $licenses
           Copy-Item (Join-Path $env:GITHUB_WORKSPACE 'packaging\windows\licenses\README.txt') $licenses
@@ -240,7 +239,8 @@ jobs:
 
           foreach ($file in 'yt-dlp.exe', 'ffmpeg.exe', 'ffprobe.exe',
                            'licenses\grabba.txt', 'licenses\README.txt',
-                           'licenses\ffmpeg\LICENSE.txt', 'licenses\ffmpeg\SOURCE-OFFER.txt') {
+                           'licenses\ffmpeg\LICENSE.txt', 'licenses\ffmpeg\SOURCE-OFFER.txt',
+                           'licenses\qt\README.txt', 'licenses\qt\LGPL-3.0-only.txt') {
             if (-not (Test-Path (Join-Path $stage $file))) { throw "the staged folder is missing $file" }
           }
 
