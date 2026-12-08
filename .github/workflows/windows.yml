@@ -3,9 +3,13 @@ name: windows
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
     branches: [main]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 defaults:
   run:
@@ -286,3 +290,29 @@ jobs:
           name: Grabba-Setup
           path: dist/installer
           if-no-files-found: error
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+
+          $version = $env:GRABBA_VERSION
+          if (-not $version) { throw "GRABBA_VERSION is not set" }
+          if ($env:GITHUB_REF_NAME -ne "v$version") {
+            throw "tag $env:GITHUB_REF_NAME does not match version $version"
+          }
+          $installer = "dist\installer\Grabba-Setup-$version.exe"
+          if (-not (Test-Path $installer)) { throw "the installer is missing" }
+          Compress-Archive -Path 'dist\grabba' -DestinationPath 'Grabba-Windows.zip' -Force
+
+          $notes = "Windows installer and portable folder. The installer needs no admin rights and bundles yt-dlp and ffmpeg. SmartScreen warns because the build is unsigned: More info, then Run anyway."
+          gh release view $env:GITHUB_REF_NAME *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:GITHUB_REF_NAME $installer 'Grabba-Windows.zip' --clobber
+          } else {
+            gh release create $env:GITHUB_REF_NAME $installer 'Grabba-Windows.zip' `
+              --title "Grabba $version" --notes $notes
+          }
+          if ($LASTEXITCODE -ne 0) { throw "gh release failed" }
